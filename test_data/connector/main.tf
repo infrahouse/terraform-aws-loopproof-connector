@@ -39,11 +39,14 @@ module "connector" {
   registration_token_parameter_arn = aws_ssm_parameter.loopproof_registration_token.arn
   event_bus_arn                    = aws_cloudwatch_event_bus.control_plane.arn
   registration_url                 = var.registration_url
-  severities                       = var.severities
-  excluded_accounts                = var.excluded_accounts
-  threat_accept_rules              = var.threat_accept_rules
-  vulnerability_accept_rules       = var.vulnerability_accept_rules
-  tenant_settings                  = var.tenant_settings
+  # Null but in test_first_apply_sources.py, which sets a value both ways.
+  external_ids               = var.external_ids
+  registration_token         = var.registration_token
+  severities                 = var.severities
+  excluded_accounts          = var.excluded_accounts
+  threat_accept_rules        = var.threat_accept_rules
+  vulnerability_accept_rules = var.vulnerability_accept_rules
+  tenant_settings            = var.tenant_settings
 }
 
 # Stands in for a repository of the tenant's, whose tags LoopProof reads with the connector role.
