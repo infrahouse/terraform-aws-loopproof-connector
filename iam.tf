@@ -90,8 +90,9 @@ resource "aws_iam_role" "connector" {
     "read GuardDuty findings, read ECR repositories' tags, and query AWS Config aggregators,",
     "which return any configuration they hold.",
   ])
-  # The trust policy holds the ExternalIds. Terraform doesn't carry the parameter value's sensitivity into
-  # the policy document's JSON, so mark it here to keep the ExternalIds out of plan output.
+  # The trust policy holds the ExternalIds. Terraform doesn't carry the sensitivity of the parameter's value, or of
+  # the external_ids input, into the policy document's JSON, so mark it here to keep the ExternalIds out of plan
+  # output.
   assume_role_policy = sensitive(data.aws_iam_policy_document.connector_trust.json)
 
   tags = merge(

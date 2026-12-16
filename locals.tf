@@ -23,9 +23,20 @@ locals {
   # What Part 1 of the install creates both of the tenant's parameters with, until the tenant fills them.
   placeholder = "unset"
 
-  # Decoded only after the read's checks have passed (external_ids.tf), so the placeholder or a malformed
-  # value fails there, with a message that names the parameter, never here.
-  external_ids = tolist(jsondecode(data.aws_ssm_parameter.external_ids.value))
+  # Whether the ExternalIds and the registration token come from the external_ids and registration_token inputs,
+  # rather than from SSM parameters: both the same way, which the inputs' checks hold (variables.tf). external_ids
+  # decides for both, because the counts of the module's two reads need a value that is known at plan and isn't
+  # ephemeral: on a new root's first apply the parameters' ARNs are unknown, and the token is ephemeral.
+  # nonsensitive() of whether the input is set, never of what it holds.
+  values_from_variables = nonsensitive(var.external_ids != null)
+
+  # One local for both ways, which the trust policy is built from. The parameter is decoded only after the read's
+  # checks have passed (external_ids.tf), so the placeholder or a malformed value fails there, with a message
+  # that names the parameter, never here.
+  external_ids = (
+    local.values_from_variables
+    ? var.external_ids : tolist(jsondecode(data.aws_ssm_parameter.external_ids[0].value))
+  )
 
   # Sorted, so that reordering the list changes neither the rule nor the parameter.
   excluded_accounts = sort(var.excluded_accounts)

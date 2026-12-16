@@ -29,19 +29,26 @@ variable "control_plane_account_id" {
   }
 }
 
+# The ExternalIds and the registration token each come from one of two inputs: the ARN of the SSM parameter that
+# holds the value, which the module reads, or the value itself, from a variable whose value the tenant's runner sets
+# at run time (IH-242), never one written in code or a tfvars file, which Terraform can't tell. Both values come the
+# same way. The checks of that are on the two ARNs, which may refer to the values: a condition may refer to an
+# ephemeral or a sensitive value, and none of the messages does, so Terraform shows them in full.
+
 variable "external_ids_parameter_arn" {
   type        = string
-  nullable    = false
+  default     = null
   description = <<-EOT
     ARN of the SSM SecureString parameter that holds the ExternalIds LoopProof presents when it assumes the
     connector role, as a JSON list: one value, or two during a rotation. Pass the ARN of the parameter your
     root creates, aws_ssm_parameter.<name>.arn, never the value. The module reads it with the AWS
     provider's credentials. Until you fill it, it holds the placeholder "unset", and the apply stops there.
+    Set this or external_ids, not both, and the registration token's input of the same kind.
   EOT
 
   # The message doesn't echo the value: whatever was passed by mistake may be a credential.
   validation {
-    condition = can(regex(
+    condition = var.external_ids_parameter_arn == null ? true : can(regex(
       "^arn:aws(-[a-z]+)*:ssm:[a-z]{2}(-[a-z]+)+-[0-9]+:[0-9]{12}:parameter/[A-Za-z0-9_./-]+$",
       var.external_ids_parameter_arn
     ))
@@ -51,22 +58,71 @@ variable "external_ids_parameter_arn" {
       Pass the parameter's ARN, aws_ssm_parameter.<name>.arn, not its name or its value.
     EOT
   }
+
+  # On a new root's first apply Part 1's ARNs are unknown at plan, and so is whether they are null. Terraform then
+  # leaves the checks of one source to the apply, where they stop it before the connector role or the registration.
+  validation {
+    condition     = var.external_ids_parameter_arn == null ? var.external_ids != null : true
+    error_message = <<-EOT
+      Neither external_ids_parameter_arn nor external_ids is set. Set one of the two:
+      external_ids_parameter_arn, the ARN of the SSM parameter that holds the ExternalIds, or external_ids, the
+      ExternalIds from a variable your runner sets.
+    EOT
+  }
+
+  validation {
+    condition     = var.external_ids_parameter_arn == null ? true : var.external_ids == null
+    error_message = <<-EOT
+      external_ids_parameter_arn and external_ids are both set. Set one of the two:
+      external_ids_parameter_arn, the ARN of the SSM parameter that holds the ExternalIds, or external_ids, the
+      ExternalIds from a variable your runner sets.
+    EOT
+  }
+}
+
+variable "external_ids" {
+  type        = list(string)
+  default     = null
+  sensitive   = true
+  description = <<-EOT
+    The ExternalIds LoopProof presents when it assumes the connector role: one, or two during a rotation. For a
+    root whose Terraform may not decrypt SSM parameters, in place of external_ids_parameter_arn. Pass a sensitive
+    variable of your root whose value the runner sets from its own secrets, as a TF_VAR_ environment variable.
+    Never write the value in code or a tfvars file. Set registration_token the same way.
+  EOT
+
+  # What the parameter's check takes (external_ids.tf). The message doesn't echo the value, which Terraform would
+  # hide with the whole message.
+  validation {
+    condition = var.external_ids == null ? true : (
+      length(var.external_ids) >= 1
+      && length(var.external_ids) <= 2
+      && length(distinct(var.external_ids)) == length(var.external_ids)
+      && alltrue([
+        for external_id in var.external_ids : can(regex("^[A-Za-z0-9_-]{43}$", external_id))
+      ])
+    )
+    error_message = <<-EOT
+      external_ids must list one ExternalId, or two during a rotation: each exactly 43 characters of A-Z, a-z, 0-9,
+      "_" or "-", as LoopProof issued it, and none twice.
+    EOT
+  }
 }
 
 variable "registration_token_parameter_arn" {
   type        = string
-  nullable    = false
+  default     = null
   description = <<-EOT
     ARN of the SSM SecureString parameter that holds the registration token (lprt_...) from LoopProof's
     onboarding. Pass the ARN of the parameter your root creates, aws_ssm_parameter.<name>.arn, never the
     value. The module reads it as an ephemeral value, so the token is in neither the plan nor the state, and
     uses it once: on the apply that creates the connector role, it reports the role's ARN and the Region to
-    registration_url.
+    registration_url. Set this or registration_token, not both, and the ExternalIds' input of the same kind.
   EOT
 
   # The message doesn't echo the value: whatever was passed by mistake may be the token.
   validation {
-    condition = can(regex(
+    condition = var.registration_token_parameter_arn == null ? true : can(regex(
       "^arn:aws(-[a-z]+)*:ssm:[a-z]{2}(-[a-z]+)+-[0-9]+:[0-9]{12}:parameter/[A-Za-z0-9_./-]+$",
       var.registration_token_parameter_arn
     ))
@@ -74,6 +130,62 @@ variable "registration_token_parameter_arn" {
       registration_token_parameter_arn must be the ARN of an SSM parameter, such as
       arn:aws:ssm:us-east-1:111122223333:parameter/loopproof/production/registration-token.
       Pass the parameter's ARN, aws_ssm_parameter.<name>.arn, not its name or its value.
+    EOT
+  }
+
+  validation {
+    condition     = var.registration_token_parameter_arn == null ? var.registration_token != null : true
+    error_message = <<-EOT
+      Neither registration_token_parameter_arn nor registration_token is set. Set one of the two:
+      registration_token_parameter_arn, the ARN of the SSM parameter that holds the registration token, or
+      registration_token, the token from a variable your runner sets. Keep it set after the connector registers.
+    EOT
+  }
+
+  validation {
+    condition     = var.registration_token_parameter_arn == null ? true : var.registration_token == null
+    error_message = <<-EOT
+      registration_token_parameter_arn and registration_token are both set. Set one of the two:
+      registration_token_parameter_arn, the ARN of the SSM parameter that holds the registration token, or
+      registration_token, the token from a variable your runner sets.
+    EOT
+  }
+
+  # One way for both values, which external_ids decides (local.values_from_variables). Without exactly one source for
+  # the token, a check above speaks instead.
+  validation {
+    condition = (
+      (var.registration_token_parameter_arn == null) == (var.registration_token == null)
+      ? true : (var.registration_token == null) == (var.external_ids == null)
+    )
+    error_message = <<-EOT
+      The ExternalIds and the registration token must both come from SSM parameters, or both from variables. Set
+      external_ids_parameter_arn and registration_token_parameter_arn, or external_ids and registration_token.
+    EOT
+  }
+}
+
+variable "registration_token" {
+  type        = string
+  default     = null
+  sensitive   = true
+  ephemeral   = true
+  description = <<-EOT
+    The registration token (lprt_...) from LoopProof's onboarding. For a root whose Terraform may not decrypt SSM
+    parameters, in place of registration_token_parameter_arn. Pass a sensitive, ephemeral variable of your root whose
+    value the runner sets from its own secrets, as a TF_VAR_ environment variable, for the plan and again for the
+    apply. Never write the value in code or a tfvars file. The token is in neither the plan nor the state, and the
+    module uses it once, as it does the parameter's. Keep it set after that: a replaced connector role registers
+    again with it. Set external_ids the same way.
+  EOT
+
+  # files/register.sh checks the parameter's token alike, at the registration. The message doesn't echo the value,
+  # which Terraform wouldn't allow.
+  validation {
+    condition     = var.registration_token == null ? true : can(regex("^lprt_[^[:space:]]+$", var.registration_token))
+    error_message = <<-EOT
+      registration_token must be a registration token as LoopProof issued it: it starts with "lprt_" and holds no
+      spaces or line breaks.
     EOT
   }
 }

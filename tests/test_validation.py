@@ -2,7 +2,8 @@
 Input validation. Each case plans the module with one bad value, either an input or the contents of
 the ExternalIds parameter; nothing is created but the two parameters the module reads, which the
 tests create and delete themselves. The tenant's settings that pass are planned too, for the value the
-module would publish.
+module would publish. The ExternalIds and the token, where they come from variables, are set as TF_VAR_
+environment variables, as a runner sets them.
 """
 
 import json
@@ -21,7 +22,9 @@ from tests.conftest import (
     STANDARD_PARAMETER_LIMIT,
     THREAT_KIND,
     THREAT_RULE,
+    UPGRADE_ROOT,
     VALIDATION_ROOT,
+    VARIABLES_ROOT,
     VULN_KIND,
     new_external_id,
     new_registration_token,
@@ -32,6 +35,7 @@ from tests.conftest import (
     terraform,
     terraform_check,
     terraform_json,
+    tf_var_env,
     VULN_CVE_RULE,
     VULN_CVES_IN_PACKAGE_RULE,
     VULN_CVES_IN_VERSION_RULE,
@@ -50,6 +54,173 @@ OTHER_EXTERNAL_ID = new_external_id()
 BAD_EXTERNAL_ID = EXTERNAL_ID[:-1] + "!"
 ARN_MESSAGE = "must be the ARN of an SSM parameter"
 SHAPE_MESSAGE = "must hold a JSON list of one ExternalId, or two during a rotation"
+TOKEN = new_registration_token()
+# The two inputs that may give each value.
+EXTERNAL_IDS_INPUTS = ("external_ids_parameter_arn", "external_ids")
+TOKEN_INPUTS = ("registration_token_parameter_arn", "registration_token")
+MIX_MESSAGE = (
+    "The ExternalIds and the registration token must both come from SSM parameters, or both from variables."
+    " Set external_ids_parameter_arn and registration_token_parameter_arn, or external_ids and"
+    " registration_token."
+)
+
+
+def neither(inputs: Tuple[str, str]) -> str:
+    """
+    :param inputs: The two inputs that may give a value.
+    :return: What the module says when neither does.
+    """
+    return f"Neither {inputs[0]} nor {inputs[1]} is set. Set one of the two:"
+
+
+def both(inputs: Tuple[str, str]) -> str:
+    """
+    :param inputs: The two inputs that may give a value.
+    :return: What the module says when both do.
+    """
+    return f"{inputs[0]} and {inputs[1]} are both set. Set one of the two:"
+
+
+# Where the values come from, as the inputs that are set, and what the module says of it: every combination but
+# the two it takes, both from parameters and both from variables.
+SOURCES_CASES = [
+    ("none", [], [neither(EXTERNAL_IDS_INPUTS), neither(TOKEN_INPUTS)]),
+    (
+        "external-ids-neither",
+        ["registration_token_parameter_arn"],
+        [neither(EXTERNAL_IDS_INPUTS)],
+    ),
+    (
+        "external-ids-neither-token-a-variable",
+        ["registration_token"],
+        [neither(EXTERNAL_IDS_INPUTS), MIX_MESSAGE],
+    ),
+    (
+        "external-ids-both",
+        ["external_ids_parameter_arn", "external_ids", "registration_token"],
+        [both(EXTERNAL_IDS_INPUTS)],
+    ),
+    (
+        "external-ids-both-token-a-parameter",
+        [
+            "external_ids_parameter_arn",
+            "external_ids",
+            "registration_token_parameter_arn",
+        ],
+        [both(EXTERNAL_IDS_INPUTS), MIX_MESSAGE],
+    ),
+    (
+        "token-neither",
+        ["external_ids_parameter_arn"],
+        [neither(TOKEN_INPUTS)],
+    ),
+    (
+        "token-neither-external-ids-a-variable",
+        ["external_ids"],
+        [neither(TOKEN_INPUTS)],
+    ),
+    (
+        "token-both",
+        [
+            "external_ids_parameter_arn",
+            "registration_token_parameter_arn",
+            "registration_token",
+        ],
+        [both(TOKEN_INPUTS)],
+    ),
+    (
+        "token-both-external-ids-a-variable",
+        ["external_ids", "registration_token_parameter_arn", "registration_token"],
+        [both(TOKEN_INPUTS)],
+    ),
+    (
+        "both-of-each",
+        [*EXTERNAL_IDS_INPUTS, *TOKEN_INPUTS],
+        [both(EXTERNAL_IDS_INPUTS), both(TOKEN_INPUTS)],
+    ),
+    (
+        "both-neither-token",
+        [*EXTERNAL_IDS_INPUTS],
+        [both(EXTERNAL_IDS_INPUTS), neither(TOKEN_INPUTS)],
+    ),
+    (
+        "neither-both-token",
+        [*TOKEN_INPUTS],
+        [neither(EXTERNAL_IDS_INPUTS), both(TOKEN_INPUTS)],
+    ),
+    (
+        "mix-external-ids-a-variable",
+        ["external_ids", "registration_token_parameter_arn"],
+        [MIX_MESSAGE],
+    ),
+    (
+        "mix-token-a-variable",
+        ["external_ids_parameter_arn", "registration_token"],
+        [MIX_MESSAGE],
+    ),
+]
+
+EXTERNAL_IDS_VARIABLE_MESSAGE = (
+    "external_ids must list one ExternalId, or two during a rotation: each exactly 43 characters of A-Z, a-z,"
+    ' 0-9, "_" or "-", as LoopProof issued it, and none twice.'
+)
+TOKEN_VARIABLE_MESSAGE = (
+    'registration_token must be a registration token as LoopProof issued it: it starts with "lprt_" and holds'
+    " no spaces or line breaks."
+)
+# Values of the two variables that the module refuses, at plan, without echoing them: the parameter's shapes for
+# the ExternalIds, and for the token what a runner passes for a secret it doesn't have, or has with a line break.
+VARIABLES_CASES = [
+    ("external-ids-empty-list", {"external_ids": []}, EXTERNAL_IDS_VARIABLE_MESSAGE),
+    (
+        "external-ids-three",
+        {"external_ids": [EXTERNAL_ID, OTHER_EXTERNAL_ID, new_external_id()]},
+        EXTERNAL_IDS_VARIABLE_MESSAGE,
+    ),
+    (
+        "external-ids-short",
+        {"external_ids": [EXTERNAL_ID[:42]]},
+        EXTERNAL_IDS_VARIABLE_MESSAGE,
+    ),
+    (
+        "external-ids-bad-character",
+        {"external_ids": [BAD_EXTERNAL_ID]},
+        EXTERNAL_IDS_VARIABLE_MESSAGE,
+    ),
+    (
+        "external-ids-line-break",
+        {"external_ids": [f"{EXTERNAL_ID}\n"]},
+        EXTERNAL_IDS_VARIABLE_MESSAGE,
+    ),
+    (
+        "external-ids-repeated",
+        {"external_ids": [EXTERNAL_ID, EXTERNAL_ID]},
+        EXTERNAL_IDS_VARIABLE_MESSAGE,
+    ),
+    (
+        "external-ids-second-null",
+        {"external_ids": [EXTERNAL_ID, None]},
+        EXTERNAL_IDS_VARIABLE_MESSAGE,
+    ),
+    ("token-empty", {"registration_token": ""}, TOKEN_VARIABLE_MESSAGE),
+    ("token-placeholder", {"registration_token": PLACEHOLDER}, TOKEN_VARIABLE_MESSAGE),
+    ("token-prefix-only", {"registration_token": "lprt_"}, TOKEN_VARIABLE_MESSAGE),
+    (
+        "token-wrong-prefix",
+        {"registration_token": TOKEN.replace("lprt_", "tok_")},
+        TOKEN_VARIABLE_MESSAGE,
+    ),
+    (
+        "token-space",
+        {"registration_token": f"{TOKEN[:20]} {TOKEN[20:]}"},
+        TOKEN_VARIABLE_MESSAGE,
+    ),
+    (
+        "token-line-break",
+        {"registration_token": f"{TOKEN}\n"},
+        TOKEN_VARIABLE_MESSAGE,
+    ),
+]
 
 CASES = [
     (
@@ -1140,6 +1311,13 @@ def parameters(boto3_session, aws_region) -> Iterator[Dict[str, Any]]:
         ssm_client.delete_parameters(Names=list(values))
 
 
+# What tfvars() leaves out when both values come from variables.
+FROM_VARIABLES = {
+    "external_ids_parameter_arn": None,
+    "registration_token_parameter_arn": None,
+}
+
+
 def store_external_ids(parameters: Dict[str, Any], value: str) -> None:
     """
     :param parameters: The ``parameters`` fixture.
@@ -1411,6 +1589,114 @@ def test_invalid_accept_rules(
         beyond = beyond.replace(f". Rules: {named}.", "")
     for value in rule_values(inputs):
         assert " ".join(value.split()) not in beyond, value
+
+
+@pytest.mark.parametrize(
+    "aws_provider_version", ["~> 6.0"], ids=["aws-6"], scope="module"
+)
+@pytest.mark.parametrize(
+    "external_ids",
+    [[EXTERNAL_ID], [EXTERNAL_ID, OTHER_EXTERNAL_ID]],
+    ids=["one", "two"],
+)
+def test_valid_variables(
+    validation_root, parameters, aws_region, test_role_arn, external_ids
+):
+    """Both values from variables plan cleanly, and the plan shows neither."""
+    write_tfvars(
+        validation_root, tfvars(aws_region, test_role_arn, parameters, **FROM_VARIABLES)
+    )
+    log = terraform_check(
+        validation_root,
+        "plan",
+        "-input=false",
+        env=tf_var_env(external_ids=external_ids, registration_token=TOKEN),
+    )
+    for value in [TOKEN, *external_ids]:
+        assert value not in log
+
+
+@pytest.mark.parametrize(
+    "aws_provider_version", ["~> 6.0"], ids=["aws-6"], scope="module"
+)
+@pytest.mark.parametrize(
+    "inputs, messages",
+    [case[1:] for case in SOURCES_CASES],
+    ids=[case[0] for case in SOURCES_CASES],
+)
+def test_one_source(
+    validation_root, parameters, aws_region, test_role_arn, inputs, messages
+):
+    """
+    Each value comes from exactly one of its two inputs, and both from inputs of the same kind. Anything else
+    fails the plan with a message that names the inputs and shows no value.
+    """
+    store_external_ids(parameters, json.dumps([EXTERNAL_ID]))
+    unset = {name: None for name in FROM_VARIABLES if name not in inputs}
+    write_tfvars(
+        validation_root, tfvars(aws_region, test_role_arn, parameters, **unset)
+    )
+    values = {"external_ids": [OTHER_EXTERNAL_ID], "registration_token": TOKEN}
+    result = terraform(
+        validation_root,
+        "plan",
+        "-input=false",
+        env=tf_var_env(**{name: values[name] for name in values if name in inputs}),
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode != 0
+    for message in messages:
+        assert message in printed(result)
+    assert output.count("Error:") == len(messages), output
+    for value in [EXTERNAL_ID, OTHER_EXTERNAL_ID, TOKEN]:
+        assert value not in output
+
+
+@pytest.mark.parametrize(
+    "aws_provider_version", ["~> 6.0"], ids=["aws-6"], scope="module"
+)
+@pytest.mark.parametrize(
+    "values, message",
+    [case[1:] for case in VARIABLES_CASES],
+    ids=[case[0] for case in VARIABLES_CASES],
+)
+def test_invalid_variables(
+    validation_root, parameters, aws_region, test_role_arn, values, message
+):
+    """
+    A value of the wrong shape fails the plan with one message, which names the input and reads in full though
+    the input is sensitive, and never shows the value.
+    """
+    write_tfvars(
+        validation_root, tfvars(aws_region, test_role_arn, parameters, **FROM_VARIABLES)
+    )
+    values = {"external_ids": [EXTERNAL_ID], "registration_token": TOKEN, **values}
+    result = terraform(
+        validation_root, "plan", "-input=false", env=tf_var_env(**values)
+    )
+    output = result.stdout + result.stderr
+
+    assert result.returncode != 0
+    assert message in printed(result)
+    assert output.count("Error:") == 1, output
+    for value in [EXTERNAL_ID[:42], OTHER_EXTERNAL_ID, TOKEN[:20], TOKEN[5:]]:
+        assert value not in output
+
+
+@pytest.mark.parametrize("aws_provider_version", ["~> 6.0"], ids=["aws-6"])
+@pytest.mark.parametrize(
+    "root", [UPGRADE_ROOT, VARIABLES_ROOT], ids=["parameters", "variables"]
+)
+def test_no_diagnostics(aws_provider_version, root):
+    """
+    terraform validate has nothing to say of either way to call the module, not even a warning: LoopProof
+    validates the call its onboarding generates against each release, and allows no diagnostic.
+    """
+    write_terraform_tf(root, aws_provider_version)
+    terraform_check(root, "init", "-input=false")
+    result = terraform(root, "validate", "-json")
+    assert json.loads(result.stdout)["diagnostics"] == []
 
 
 def planned_value(root: str, address: str) -> str:

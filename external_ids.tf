@@ -1,11 +1,13 @@
-# The ExternalIds, read from the tenant's SecureString parameter with the AWS provider's credentials.
-# They are never an input, so they never sit in the root's code or a tfvars file. They do land in the
-# state, through the trust policy, which LoopProof's charter accepts (decision 8).
+# The ExternalIds, read from the tenant's SecureString parameter with the AWS provider's credentials, or not at
+# all when they come from the external_ids input, which checks them itself (variables.tf). Either way they land in
+# the state, through the trust policy, which LoopProof's charter accepts (decision 8).
 #
 # On the install's first apply, the parameter's ARN is unknown at plan, so Terraform reads it during
 # the apply, once the root has created the parameter, and the checks below stop the run at the
 # placeholder.
 data "aws_ssm_parameter" "external_ids" {
+  count = local.values_from_variables ? 0 : 1
+
   # GetParameter takes an ARN as the name.
   name            = var.external_ids_parameter_arn
   with_decryption = true

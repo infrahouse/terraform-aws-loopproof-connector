@@ -35,6 +35,8 @@ TERRAFORM_ROOT_DIR = "test_data"
 CONNECTOR_ROOT = osp.join(TERRAFORM_ROOT_DIR, "connector")
 VALIDATION_ROOT = osp.join(TERRAFORM_ROOT_DIR, "validation")
 UPGRADE_ROOT = osp.join(TERRAFORM_ROOT_DIR, "upgrade")
+# A root that takes both values from variables, with no Part 1.
+VARIABLES_ROOT = osp.join(TERRAFORM_ROOT_DIR, "variables")
 
 TEST_ENVIRONMENT = "pytest"
 RULE_NAME = f"loopproof-{TEST_ENVIRONMENT}-findings"
@@ -319,7 +321,7 @@ def connector_tfvars(
 ) -> Dict[str, Any]:
     """
     Build the variables of the ``connector`` test root module. The ExternalIds and the registration
-    token aren't variables: the module reads them from the root's SSM parameters.
+    token aren't variables there: the module reads them from the root's SSM parameters.
 
     :param aws_region: Region of the tenant side of the test.
     :param test_role_arn: Role that Terraform assumes, if any.
@@ -340,6 +342,36 @@ def connector_tfvars(
         "vulnerability_accept_rules": vulnerability_accept_rules,
         "tenant_settings": tenant_settings,
     }
+
+
+def tf_var_env(**values: Any) -> Dict[str, str]:
+    """
+    Set a root's variables the way a runner sets a tenant's, as ``TF_VAR_`` environment variables, so that their
+    values are in no file.
+
+    :param values: Variable names and values; a string is passed as it is, anything else as JSON, which
+        Terraform reads for a variable that isn't a string.
+    :return: The test's own environment with the variables added, for :func:`terraform`.
+    """
+    return {
+        **os.environ,
+        **{
+            f"TF_VAR_{name}": value if isinstance(value, str) else json.dumps(value)
+            for name, value in values.items()
+        },
+    }
+
+
+def credentials_env(external_ids: List[str], registration_token: str) -> Dict[str, str]:
+    """
+    :param external_ids: The ExternalIds.
+    :param registration_token: The registration token.
+    :return: The environment in which a runner runs Terraform in the ``variables`` test root module.
+    """
+    return tf_var_env(
+        loopproof_external_ids=external_ids,
+        loopproof_registration_token=registration_token,
+    )
 
 
 def terraform_json(value: Any) -> str:
@@ -1006,6 +1038,17 @@ def forwarded(events_client: Any, event: Dict[str, Any]) -> bool:
     return events_client.test_event_pattern(
         EventPattern=pattern, Event=json.dumps(event)
     )["Result"]
+
+
+def trusted_external_ids(iam_client: Any, role_name: str) -> List[str]:
+    """
+    :param iam_client: IAM.
+    :param role_name: The connector role.
+    :return: The ExternalIds its trust policy accepts, sorted: IAM keeps no order.
+    """
+    role = iam_client.get_role(RoleName=role_name)["Role"]
+    (statement,) = policy_statements(role["AssumeRolePolicyDocument"])
+    return sorted(as_list(statement["Condition"]["StringEquals"]["sts:ExternalId"]))
 
 
 def policy_statements(document: Any) -> List[Dict[str, Any]]:
