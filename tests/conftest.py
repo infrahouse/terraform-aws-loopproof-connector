@@ -356,34 +356,63 @@ def connector_tfvars(
     }
 
 
-def tf_var_env(**values: Any) -> Dict[str, str]:
+class RunnerVariables:
     """
-    Set a root's variables the way a runner sets a tenant's, as ``TF_VAR_`` environment variables, so that their
+    A root's variables set the way a runner sets a tenant's, as ``TF_VAR_`` environment variables, so that their
     values are in no file.
-
-    :param values: Variable names and values; a string is passed as it is, anything else as JSON, which
-        Terraform reads for a variable that isn't a string.
-    :return: The test's own environment with the variables added, for :func:`terraform`.
     """
-    return {
-        **os.environ,
-        **{
-            f"TF_VAR_{name}": value if isinstance(value, str) else json.dumps(value)
-            for name, value in values.items()
-        },
-    }
+
+    def __init__(self, **values: Any):
+        """
+        :param values: Variable names and values.
+        """
+        self._values = values
+
+    @property
+    def env(self) -> Dict[str, str]:
+        """
+        :return: The test's own environment with the variables added, for :func:`terraform`. A string is passed as
+            it is, anything else as JSON, which Terraform reads for a variable that isn't a string.
+        """
+        return {
+            **os.environ,
+            **{
+                f"TF_VAR_{name}": value if isinstance(value, str) else json.dumps(value)
+                for name, value in self._values.items()
+            },
+        }
 
 
-def credentials_env(external_ids: List[str], registration_token: str) -> Dict[str, str]:
+class TenantRunner:
     """
-    :param external_ids: The ExternalIds.
-    :param registration_token: The registration token.
-    :return: The environment in which a runner runs Terraform in the ``variables`` test root module.
+    The runner of a tenant without SSM, for the ``variables`` test root module: the two values it holds in its
+    secrets, which a test changes as the tenant would.
     """
-    return tf_var_env(
-        loopproof_external_ids=external_ids,
-        loopproof_registration_token=registration_token,
-    )
+
+    def __init__(self, external_ids: List[str], registration_token: str):
+        """
+        :param external_ids: The ExternalIds.
+        :param registration_token: The registration token.
+        """
+        self.external_ids = external_ids
+        self.registration_token = registration_token
+
+    @property
+    def env(self) -> Dict[str, str]:
+        """
+        :return: The environment it runs Terraform in, with both values.
+        """
+        return RunnerVariables(
+            loopproof_external_ids=self.external_ids,
+            loopproof_registration_token=self.registration_token,
+        ).env
+
+    @property
+    def env_without_token(self) -> Dict[str, str]:
+        """
+        :return: The environment of a step it forgets to give the token to.
+        """
+        return RunnerVariables(loopproof_external_ids=self.external_ids).env
 
 
 def terraform_json(value: Any) -> str:
@@ -1052,15 +1081,36 @@ def forwarded(events_client: Any, event: Dict[str, Any]) -> bool:
     )["Result"]
 
 
-def trusted_external_ids(iam_client: Any, role_name: str) -> List[str]:
-    """
-    :param iam_client: IAM.
-    :param role_name: The connector role.
-    :return: The ExternalIds its trust policy accepts, sorted: IAM keeps no order.
-    """
-    role = iam_client.get_role(RoleName=role_name)["Role"]
-    (statement,) = policy_statements(role["AssumeRolePolicyDocument"])
-    return sorted(as_list(statement["Condition"]["StringEquals"]["sts:ExternalId"]))
+class ConnectorRole:
+    """The connector role the module creates in the test account, as IAM has it."""
+
+    NAME = f"loopproof-{TEST_ENVIRONMENT}-connector"
+
+    def __init__(self, iam_client: Any):
+        """
+        :param iam_client: IAM.
+        """
+        self._iam_client = iam_client
+
+    @property
+    def exists(self) -> bool:
+        """
+        :return: Whether the role is there.
+        """
+        try:
+            self._iam_client.get_role(RoleName=self.NAME)
+        except self._iam_client.exceptions.NoSuchEntityException:
+            return False
+        return True
+
+    @property
+    def trusted_external_ids(self) -> List[str]:
+        """
+        :return: The ExternalIds its trust policy accepts, sorted: IAM keeps no order.
+        """
+        role = self._iam_client.get_role(RoleName=self.NAME)["Role"]
+        (statement,) = policy_statements(role["AssumeRolePolicyDocument"])
+        return sorted(as_list(statement["Condition"]["StringEquals"]["sts:ExternalId"]))
 
 
 def policy_statements(document: Any) -> List[Dict[str, Any]]:

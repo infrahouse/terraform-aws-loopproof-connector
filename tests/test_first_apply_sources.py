@@ -9,14 +9,14 @@ import pytest
 
 from tests.conftest import (
     CONNECTOR_ROOT,
-    TEST_ENVIRONMENT,
+    ConnectorRole,
+    RunnerVariables,
     connector_tfvars,
     new_external_id,
     new_registration_token,
     printed,
     terraform,
     terraform_check,
-    tf_var_env,
     write_terraform_tf,
     write_tfvars,
 )
@@ -39,7 +39,7 @@ def test_both_sources_on_a_first_apply(
     """Both sources set on a new root stop the first apply, with the plan's messages, and then every plan."""
     external_id = new_external_id()
     token = new_registration_token()
-    env = tf_var_env(external_ids=[external_id], registration_token=token)
+    env = RunnerVariables(external_ids=[external_id], registration_token=token).env
     write_terraform_tf(CONNECTOR_ROOT, aws_provider_version)
     write_tfvars(
         CONNECTOR_ROOT,
@@ -61,8 +61,7 @@ def test_both_sources_on_a_first_apply(
             for value in [external_id, token]:
                 assert value not in result.stdout + result.stderr
         assert registration_server.requests == []
-        with pytest.raises(iam_client.exceptions.NoSuchEntityException):
-            iam_client.get_role(RoleName=f"loopproof-{TEST_ENVIRONMENT}-connector")
+        assert not ConnectorRole(iam_client).exists
     finally:
         if not keep_after:
             # With one source, Part 1's, whose parameters hold the placeholder: a destroy plans, so it would stop at

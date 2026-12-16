@@ -263,7 +263,10 @@ runs the stand-in. `test_bootstrap.py` takes the first apply without `-target`, 
 `test_first_apply_sources.py`, which stops there.
 
 The tests of the install from variables use a root of their own, `test_data/variables`, with no Part 1. They set the two
-values as a runner does, as `TF_VAR_` environment variables (`credentials_env`), never in `terraform.tfvars.json`.
+values as a runner does, as `TF_VAR_` environment variables (`TenantRunner`), never in `terraform.tfvars.json`.
+
+`new_external_id` never returns an ExternalId that the AWS provider's log masks: the tests that look for it in a debug
+log would miss it, as about 2% of random ones have a run of 40 base64 characters there.
 
 Tests that change a deployment after its fixture applied it can't share a file with parametrized tests: pytest runs
 the parametrized cases grouped by index, after the later tests of the file. Put such a sequence in one test, in a file

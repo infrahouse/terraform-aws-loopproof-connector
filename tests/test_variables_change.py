@@ -20,19 +20,17 @@ from tests.conftest import (
     ROLE_ADDRESS,
     TEST_ENVIRONMENT,
     VARIABLES_ROOT,
-    credentials_env,
+    ConnectorRole,
+    TenantRunner,
     new_external_id,
     new_registration_token,
     printed,
     terraform,
     terraform_check,
-    trusted_external_ids,
     wait_for,
     write_terraform_tf,
     write_tfvars,
 )
-
-ROLE_NAME = f"loopproof-{TEST_ENVIRONMENT}-connector"
 
 
 @pytest.mark.parametrize("aws_provider_version", ["~> 6.0"], ids=["aws-6"])
@@ -49,10 +47,13 @@ def test_rotation_then_registrations(
     new = new_external_id()
     token = new_registration_token()
     renewed = new_registration_token()
+    runner = TenantRunner([old], token)
+    role = ConnectorRole(iam_client)
     logs = []
 
     def apply_with(external_ids: List[str], *args: str) -> str:
-        """Apply with the token the runner holds, and check the trust policy."""
+        """Set the runner's ExternalIds, apply with the token it holds, and check the trust policy."""
+        runner.external_ids = external_ids
         logs.append(
             terraform_check(
                 VARIABLES_ROOT,
@@ -60,12 +61,12 @@ def test_rotation_then_registrations(
                 "-input=false",
                 "-auto-approve",
                 *args,
-                env=credentials_env(external_ids, token),
+                env=runner.env,
             )
         )
         # IAM may answer with the previous policy for a moment.
         wait_for(
-            lambda: trusted_external_ids(iam_client, ROLE_NAME) == sorted(external_ids),
+            lambda: role.trusted_external_ids == sorted(external_ids),
             f"the trust policy holds the {len(external_ids)} ExternalIds",
         )
         return logs[-1]
@@ -110,7 +111,7 @@ def test_rotation_then_registrations(
             "-input=false",
             "-auto-approve",
             f"-replace={REGISTRATION_ADDRESS}",
-            env=credentials_env([new], token),
+            env=runner.env,
         )
         logs.append(refused.stdout + refused.stderr)
         message = printed(refused)
@@ -125,7 +126,7 @@ def test_rotation_then_registrations(
 
         # With the new token set, the next plain apply registers: the failed registration is tainted.
         registration_server.answer(200)
-        token_before, token = token, renewed
+        runner.registration_token = renewed
         assert "is tainted, so must be replaced" in apply_with([new])
         assert len(registration_server.requests) == 4
         assert (
@@ -133,7 +134,7 @@ def test_rotation_then_registrations(
             == f"Bearer {renewed}"
         )
 
-        for value in [old, new, token_before, renewed]:
+        for value in [old, new, token, renewed]:
             for log in logs:
                 assert value not in log
     finally:
@@ -143,5 +144,5 @@ def test_rotation_then_registrations(
                 "destroy",
                 "-input=false",
                 "-auto-approve",
-                env=credentials_env([new], token),
+                env=runner.env,
             )

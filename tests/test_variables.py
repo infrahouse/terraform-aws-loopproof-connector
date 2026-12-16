@@ -10,7 +10,6 @@ import json
 import subprocess
 import zipfile
 from os import path as osp
-from typing import Any, Dict, Set
 
 import pytest
 
@@ -21,7 +20,8 @@ from tests.conftest import (
     TEST_ENVIRONMENT,
     VARIABLES_ROOT,
     ConnectorProbe,
-    credentials_env,
+    ConnectorRole,
+    TenantRunner,
     new_external_id,
     new_registration_token,
     printed,
@@ -29,8 +29,6 @@ from tests.conftest import (
     terraform,
     terraform_check,
     terraform_outputs,
-    tf_var_env,
-    trusted_external_ids,
     wait_for,
     write_terraform_tf,
     write_tfvars,
@@ -55,7 +53,7 @@ def test_install_from_variables(
     """Plan, then apply the saved plan: the connector registers once, and LoopProof's role can assume it."""
     external_id = new_external_id()
     token = new_registration_token()
-    env = credentials_env([external_id], token)
+    runner = TenantRunner([external_id], token)
     write_terraform_tf(VARIABLES_ROOT, aws_provider_version)
     # Everything but the two values.
     write_tfvars(
@@ -67,10 +65,10 @@ def test_install_from_variables(
             "registration_url": registration_server.url,
         },
     )
-    role_name = f"loopproof-{TEST_ENVIRONMENT}-connector"
+    role = ConnectorRole(iam_client)
     # Terraform appends each command's debug log to the file.
     debug_log = str(tmp_path / "terraform-debug.log")
-    debug_env = {**env, "TF_LOG": "DEBUG", "TF_LOG_PATH": debug_log}
+    debug_env = {**runner.env, "TF_LOG": "DEBUG", "TF_LOG_PATH": debug_log}
     logs = []
 
     try:
@@ -92,14 +90,13 @@ def test_install_from_variables(
             "apply",
             "-input=false",
             "tfplan",
-            env=tf_var_env(loopproof_external_ids=[external_id]),
+            env=runner.env_without_token,
         )
         logs.append(result.stdout + result.stderr)
         assert result.returncode != 0
         assert '"loopproof_registration_token"' in printed(result)
         assert registration_server.requests == []
-        with pytest.raises(iam_client.exceptions.NoSuchEntityException):
-            iam_client.get_role(RoleName=role_name)
+        assert not role.exists
 
         # With both values again, the same plan applies, and registers.
         logs.append(
@@ -121,7 +118,7 @@ def test_install_from_variables(
         }
 
         # LoopProof's role assumes the connector role with the ExternalId, and not without it.
-        assert trusted_external_ids(iam_client, role_name) == [external_id]
+        assert role.trusted_external_ids == [external_id]
         probe = ConnectorProbe(boto3_session, aws_region, outputs["role_arn"])
         wait_for(
             lambda: probe.can_assume(outputs["probe_role_arn"], external_id),
@@ -142,13 +139,21 @@ def test_install_from_variables(
         # The token variable stays set, as the docs say to keep it: a later plan is clean, a later apply changes
         # nothing, and neither calls LoopProof.
         result = terraform(
-            VARIABLES_ROOT, "plan", "-input=false", "-detailed-exitcode", env=env
+            VARIABLES_ROOT,
+            "plan",
+            "-input=false",
+            "-detailed-exitcode",
+            env=runner.env,
         )
         logs.append(result.stdout + result.stderr)
         assert result.returncode == 0, printed(result)
         logs.append(
             terraform_check(
-                VARIABLES_ROOT, "apply", "-input=false", "-auto-approve", env=env
+                VARIABLES_ROOT,
+                "apply",
+                "-input=false",
+                "-auto-approve",
+                env=runner.env,
             )
         )
         assert "Resources: 0 added, 0 changed, 0 destroyed." in logs[-1]
@@ -169,7 +174,14 @@ def test_install_from_variables(
         # The token in no state file and in no part of the saved plan. The ExternalId is in both: in the trust
         # policy, as the charter accepts, and in the saved plan as the variable's value too.
         assert token not in state_text(VARIABLES_ROOT)
-        assert holders_in_state(external_id) == {TRUST_POLICY_ADDRESS, ROLE_ADDRESS}
+        with open(osp.join(VARIABLES_ROOT, STATE_FILES[0]), encoding="utf-8") as fp:
+            state = json.load(fp)
+        assert {
+            resource_address(resource)
+            for resource in state["resources"]
+            for instance in resource["instances"]
+            if external_id in json.dumps(instance["attributes"])
+        } == {TRUST_POLICY_ADDRESS, ROLE_ADDRESS}
         # Not through terraform_check(), which logs what it prints: the plan's JSON holds the ExternalId.
         saved_plan = subprocess.run(
             ["terraform", "show", "-json", "tfplan"],
@@ -188,20 +200,9 @@ def test_install_from_variables(
     finally:
         if not keep_after:
             terraform_check(
-                VARIABLES_ROOT, "destroy", "-input=false", "-auto-approve", env=env
+                VARIABLES_ROOT,
+                "destroy",
+                "-input=false",
+                "-auto-approve",
+                env=runner.env,
             )
-
-
-def holders_in_state(value: str) -> Set[str]:
-    """
-    :param value: What to look for in the ``variables`` root's state.
-    :return: The addresses of the resources and data sources whose attributes hold it.
-    """
-    with open(osp.join(VARIABLES_ROOT, STATE_FILES[0]), encoding="utf-8") as fp:
-        state: Dict[str, Any] = json.load(fp)
-    return {
-        resource_address(resource)
-        for resource in state["resources"]
-        for instance in resource["instances"]
-        if value in json.dumps(instance["attributes"])
-    }

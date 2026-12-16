@@ -19,6 +19,7 @@ from tests.conftest import (
     DEFAULT_TENANT_SETTINGS_JSON,
     EXCEPTION_RULE,
     PLACEHOLDER,
+    RunnerVariables,
     STANDARD_PARAMETER_LIMIT,
     THREAT_KIND,
     THREAT_RULE,
@@ -35,7 +36,6 @@ from tests.conftest import (
     terraform,
     terraform_check,
     terraform_json,
-    tf_var_env,
     VULN_CVE_RULE,
     VULN_CVES_IN_PACKAGE_RULE,
     VULN_CVES_IN_VERSION_RULE,
@@ -55,9 +55,6 @@ BAD_EXTERNAL_ID = EXTERNAL_ID[:-1] + "!"
 ARN_MESSAGE = "must be the ARN of an SSM parameter"
 SHAPE_MESSAGE = "must hold a JSON list of one ExternalId, or two during a rotation"
 TOKEN = new_registration_token()
-# The two inputs that may give each value.
-EXTERNAL_IDS_INPUTS = ("external_ids_parameter_arn", "external_ids")
-TOKEN_INPUTS = ("registration_token_parameter_arn", "registration_token")
 MIX_MESSAGE = (
     "The ExternalIds and the registration token must both come from SSM parameters, or both from variables."
     " Set external_ids_parameter_arn and registration_token_parameter_arn, or external_ids and"
@@ -65,40 +62,51 @@ MIX_MESSAGE = (
 )
 
 
-def neither(inputs: Tuple[str, str]) -> str:
-    """
-    :param inputs: The two inputs that may give a value.
-    :return: What the module says when neither does.
-    """
-    return f"Neither {inputs[0]} nor {inputs[1]} is set. Set one of the two:"
+class ValueInputs:
+    """The two inputs that may give a value, and what the module says when not exactly one of them does."""
+
+    def __init__(self, parameter_arn: str, variable: str):
+        """
+        :param parameter_arn: The input that takes the ARN of the value's SSM parameter.
+        :param variable: The input that takes the value itself.
+        """
+        self.names = [parameter_arn, variable]
+
+    @property
+    def both(self) -> str:
+        """
+        :return: The message when both are set.
+        """
+        return f"{' and '.join(self.names)} are both set. Set one of the two:"
+
+    @property
+    def neither(self) -> str:
+        """
+        :return: The message when neither is set.
+        """
+        return f"Neither {' nor '.join(self.names)} is set. Set one of the two:"
 
 
-def both(inputs: Tuple[str, str]) -> str:
-    """
-    :param inputs: The two inputs that may give a value.
-    :return: What the module says when both do.
-    """
-    return f"{inputs[0]} and {inputs[1]} are both set. Set one of the two:"
-
-
+EXTERNAL_IDS_INPUTS = ValueInputs("external_ids_parameter_arn", "external_ids")
+TOKEN_INPUTS = ValueInputs("registration_token_parameter_arn", "registration_token")
 # Where the values come from, as the inputs that are set, and what the module says of it: every combination but
 # the two it takes, both from parameters and both from variables.
 SOURCES_CASES = [
-    ("none", [], [neither(EXTERNAL_IDS_INPUTS), neither(TOKEN_INPUTS)]),
+    ("none", [], [EXTERNAL_IDS_INPUTS.neither, TOKEN_INPUTS.neither]),
     (
         "external-ids-neither",
         ["registration_token_parameter_arn"],
-        [neither(EXTERNAL_IDS_INPUTS)],
+        [EXTERNAL_IDS_INPUTS.neither],
     ),
     (
         "external-ids-neither-token-a-variable",
         ["registration_token"],
-        [neither(EXTERNAL_IDS_INPUTS), MIX_MESSAGE],
+        [EXTERNAL_IDS_INPUTS.neither, MIX_MESSAGE],
     ),
     (
         "external-ids-both",
         ["external_ids_parameter_arn", "external_ids", "registration_token"],
-        [both(EXTERNAL_IDS_INPUTS)],
+        [EXTERNAL_IDS_INPUTS.both],
     ),
     (
         "external-ids-both-token-a-parameter",
@@ -107,17 +115,17 @@ SOURCES_CASES = [
             "external_ids",
             "registration_token_parameter_arn",
         ],
-        [both(EXTERNAL_IDS_INPUTS), MIX_MESSAGE],
+        [EXTERNAL_IDS_INPUTS.both, MIX_MESSAGE],
     ),
     (
         "token-neither",
         ["external_ids_parameter_arn"],
-        [neither(TOKEN_INPUTS)],
+        [TOKEN_INPUTS.neither],
     ),
     (
         "token-neither-external-ids-a-variable",
         ["external_ids"],
-        [neither(TOKEN_INPUTS)],
+        [TOKEN_INPUTS.neither],
     ),
     (
         "token-both",
@@ -126,27 +134,27 @@ SOURCES_CASES = [
             "registration_token_parameter_arn",
             "registration_token",
         ],
-        [both(TOKEN_INPUTS)],
+        [TOKEN_INPUTS.both],
     ),
     (
         "token-both-external-ids-a-variable",
         ["external_ids", "registration_token_parameter_arn", "registration_token"],
-        [both(TOKEN_INPUTS)],
+        [TOKEN_INPUTS.both],
     ),
     (
         "both-of-each",
-        [*EXTERNAL_IDS_INPUTS, *TOKEN_INPUTS],
-        [both(EXTERNAL_IDS_INPUTS), both(TOKEN_INPUTS)],
+        [*EXTERNAL_IDS_INPUTS.names, *TOKEN_INPUTS.names],
+        [EXTERNAL_IDS_INPUTS.both, TOKEN_INPUTS.both],
     ),
     (
         "both-neither-token",
-        [*EXTERNAL_IDS_INPUTS],
-        [both(EXTERNAL_IDS_INPUTS), neither(TOKEN_INPUTS)],
+        [*EXTERNAL_IDS_INPUTS.names],
+        [EXTERNAL_IDS_INPUTS.both, TOKEN_INPUTS.neither],
     ),
     (
         "neither-both-token",
-        [*TOKEN_INPUTS],
-        [neither(EXTERNAL_IDS_INPUTS), both(TOKEN_INPUTS)],
+        [*TOKEN_INPUTS.names],
+        [EXTERNAL_IDS_INPUTS.neither, TOKEN_INPUTS.both],
     ),
     (
         "mix-external-ids-a-variable",
@@ -1610,7 +1618,7 @@ def test_valid_variables(
         validation_root,
         "plan",
         "-input=false",
-        env=tf_var_env(external_ids=external_ids, registration_token=TOKEN),
+        env=RunnerVariables(external_ids=external_ids, registration_token=TOKEN).env,
     )
     for value in [TOKEN, *external_ids]:
         assert value not in log
@@ -1641,7 +1649,9 @@ def test_one_source(
         validation_root,
         "plan",
         "-input=false",
-        env=tf_var_env(**{name: values[name] for name in values if name in inputs}),
+        env=RunnerVariables(
+            **{name: values[name] for name in values if name in inputs}
+        ).env,
     )
     output = result.stdout + result.stderr
 
@@ -1673,7 +1683,7 @@ def test_invalid_variables(
     )
     values = {"external_ids": [EXTERNAL_ID], "registration_token": TOKEN, **values}
     result = terraform(
-        validation_root, "plan", "-input=false", env=tf_var_env(**values)
+        validation_root, "plan", "-input=false", env=RunnerVariables(**values).env
     )
     output = result.stdout + result.stderr
 
