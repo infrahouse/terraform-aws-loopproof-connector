@@ -90,8 +90,9 @@ IAM_PROPAGATION_TIMEOUT = 300
 INVALID_TOKEN_TIMEOUT = 120
 
 # What the connector role may do: read findings and set their status and comment, read the excluded
-# accounts, the accept rules and the tenant's settings, read repositories' tags and query the Config
-# aggregators. Nothing more, and no write but the findings' status and comment.
+# accounts, the accept rules and the tenant's settings, read repositories' tags, query the Config
+# aggregators, and read GuardDuty's own copy of its findings, with the detector's ID that ListDetectors
+# returns. Nothing more, and no write but the findings' status and comment.
 CONNECTOR_ACTIONS = {
     "securityhub:GetFindings",
     "securityhub:BatchUpdateFindings",
@@ -100,6 +101,8 @@ CONNECTOR_ACTIONS = {
     "ssm:GetParametersByPath",
     "ecr:ListTagsForResource",
     "config:SelectAggregateResourceConfig",
+    "guardduty:ListDetectors",
+    "guardduty:GetFindings",
 }
 # The connector role's inline policies, by name.
 CONNECTOR_POLICIES = [
@@ -107,6 +110,7 @@ CONNECTOR_POLICIES = [
     "config-aggregator-query",
     "ecr-repository-tags",
     "excluded-accounts-parameter",
+    "guardduty-findings",
     "security-hub-findings",
     "tenant-settings-parameter",
 ]

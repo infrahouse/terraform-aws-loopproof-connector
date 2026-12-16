@@ -48,21 +48,23 @@ from tests.conftest import (
 )
 
 # The release tenants run before this one.
-UPGRADE_FROM_VERSION = "1.4.0"
+UPGRADE_FROM_VERSION = "1.5.0"
 REGISTRY_SOURCE = "registry.infrahouse.com/infrahouse/loopproof-connector/aws"
 # Terraform merges an override file's module block into the root's, so this one swaps the root's source,
 # this checkout, for the release on the registry.
 OVERRIDE_FILE = osp.join(UPGRADE_ROOT, "main_override.tf")
 FORWARDER_ROLE_NAME = f"loopproof-{TEST_ENVIRONMENT}-forwarder"
-# All the upgrade may create: the tenant's settings' parameter, which holds LoopProof's defaults until the tenant
-# sets the input, and the connector role's read of it (IH-156).
+# All the upgrade may create: the connector role's read of GuardDuty's findings (IH-239). 1.5.0 already has the
+# tenant's settings.
 ADDED: Set[str] = {
-    "module.connector.aws_ssm_parameter.tenant_settings",
-    "module.connector.aws_iam_role_policy.connector_tenant_settings",
+    "module.connector.aws_iam_role_policy.connector_guardduty_findings",
 }
 # What the plan updates in place, and which of their attributes: nothing, an accept rule's parameter included.
-# At a release, the connector role's module_version tag changes, and the test checks it apart.
+# The connector role is checked apart: see ROLE_UPDATED.
 UPDATED: Dict[str, List[str]] = {}
+# What the plan changes of the connector role: its description, which names GuardDuty's findings, and at a
+# release its module_version tag. Never its trust policy, which holds the ExternalId.
+ROLE_UPDATED: List[str] = ["description"]
 # Accept rules of every shape the previous release takes, as test_accept_rules.py has them: the exception's
 # finding type holds a character jsonencode escapes, and the long rule characters SSM counts twice or on their
 # own. LoopProof numbers a rule's versions by its bytes, so this checkout must publish the same bytes for each.
@@ -132,11 +134,11 @@ def test_upgrade_from_previous_release(
     registration_server,
 ):
     """
-    Changing the version creates the tenant's settings' parameter, holding LoopProof's defaults, and the
-    connector role's read of it, and changes nothing else but, at a release, the connector role's module_version
-    tag. Each accept rule's parameter keeps its bytes and its version, nothing is replaced, the forwarding rule
-    and the forwarder role's trust policy stay as they were, the connector doesn't register again, and the next
-    plan is empty.
+    Changing the version creates the connector role's policy guardduty-findings, and changes the role's
+    description in place, and at a release its module_version tag, and nothing else: not the role's trust
+    policy. Each accept rule's parameter and the tenant's settings' keep their bytes and their version, nothing
+    is replaced, the forwarding rule and the forwarder role's trust policy stay as they were, the connector
+    doesn't register again, and the next plan is empty.
     """
     write_terraform_tf(UPGRADE_ROOT, aws_provider_version)
     write_tfvars(
@@ -184,6 +186,11 @@ def test_upgrade_from_previous_release(
                 for rule in rules
             }
             assert {parameter["Version"] for parameter in rules_before.values()} == {1}
+            # The previous release publishes LoopProof's defaults for a tenant that sets no setting.
+            settings_before = ssm_client.get_parameter(Name=TENANT_SETTINGS_PARAMETER)[
+                "Parameter"
+            ]
+            assert settings_before["Value"] == DEFAULT_TENANT_SETTINGS_JSON
 
             os.remove(OVERRIDE_FILE)
             terraform_check(UPGRADE_ROOT, "init", "-input=false")
@@ -215,14 +222,26 @@ def test_upgrade_from_previous_release(
                     updated[address]["before"], updated[address]["after"]
                 )
                 assert changed == attributes, address
-            # At a release, the role's module_version tag, and nothing else of the role.
-            if ROLE_ADDRESS in updated:
-                change = updated[ROLE_ADDRESS]
-                changed = changed_keys(change["before"], change["after"])
-                assert set(changed) <= {"tags", "tags_all"}, changed
-                for tags in ["tags", "tags_all"]:
+            # The role's ROLE_UPDATED attributes, at a release its module_version tag, and nothing else of the
+            # role: its trust policy above all.
+            role_changed = (
+                changed_keys(
+                    updated[ROLE_ADDRESS]["before"], updated[ROLE_ADDRESS]["after"]
+                )
+                if ROLE_ADDRESS in updated
+                else []
+            )
+            assert "assume_role_policy" not in role_changed
+            assert set(role_changed) - {"tags", "tags_all"} == set(
+                ROLE_UPDATED
+            ), role_changed
+            for tags in ["tags", "tags_all"]:
+                if tags in role_changed:
                     assert set(
-                        changed_keys(change["before"][tags], change["after"][tags])
+                        changed_keys(
+                            updated[ROLE_ADDRESS]["before"][tags],
+                            updated[ROLE_ADDRESS]["after"][tags],
+                        )
                     ) <= {"module_version"}
 
             terraform_check(UPGRADE_ROOT, "apply", "-input=false", "tfplan")
@@ -243,12 +262,9 @@ def test_upgrade_from_previous_release(
             )
             # The same values at the same versions, last modified when the previous release wrote them.
             assert accept_rules_by_path(ssm_client) == rules_before
-            # A tenant that hasn't set the new input publishes LoopProof's defaults, which change nothing.
             assert (
-                ssm_client.get_parameter(Name=TENANT_SETTINGS_PARAMETER)["Parameter"][
-                    "Value"
-                ]
-                == DEFAULT_TENANT_SETTINGS_JSON
+                ssm_client.get_parameter(Name=TENANT_SETTINGS_PARAMETER)["Parameter"]
+                == settings_before
             )
             result = terraform(
                 UPGRADE_ROOT, "plan", "-input=false", "-detailed-exitcode"

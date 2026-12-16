@@ -1,12 +1,13 @@
 """
 A plain install, without excluded accounts or accept rules: the resources, the outputs, the trust policy,
-the connector's permissions, among them the reads of resource tags, the forwarding rule, the excluded
-accounts' parameter, and the accept rules' path, which holds no parameter and which the connector role
-reads all the same. The tests share one deployment.
+the connector's permissions, among them the reads of resource tags and of GuardDuty's findings, the
+forwarding rule, the excluded accounts' parameter, and the accept rules' path, which holds no parameter and
+which the connector role reads all the same. The tests share one deployment.
 """
 
 import json
 import re
+import secrets
 from typing import Any, Callable, Dict, Iterator, List
 
 import pytest
@@ -189,8 +190,9 @@ def test_connector_trust_policy(connector, iam_client):
 def test_connector_permissions(connector, iam_client):
     """
     The connector role may only read findings and set their status and comment, read the excluded
-    accounts, the accept rules and the tenant's settings, read repositories' tags and query the Config
-    aggregators. The accept rules' read is there with no rule.
+    accounts, the accept rules and the tenant's settings, read repositories' tags, query the Config
+    aggregators, and list GuardDuty's detectors and read GuardDuty's findings. The accept rules' read is
+    there with no rule.
     """
     role_name = connector["outputs"]["role_name"]
     statements = inline_policy_statements(iam_client, role_name)
@@ -211,6 +213,16 @@ def test_connector_permissions(connector, iam_client):
     assert {
         action for statement in denied for action in as_list(statement["Action"])
     } == {"securityhub:BatchUpdateFindings"}
+
+
+def test_connector_role_description(connector, iam_client):
+    """The connector role's description says what the role may do in Security Hub, GuardDuty, ECR and Config."""
+    role = iam_client.get_role(RoleName=connector["outputs"]["role_name"])["Role"]
+    assert role["Description"] == (
+        f"Lets LoopProof {TEST_ENVIRONMENT} read Security Hub findings and set their status and comment,"
+        " read GuardDuty findings, read ECR repositories' tags, and query AWS Config aggregators, which"
+        " return any configuration they hold."
+    )
 
 
 def test_connector_excluded_accounts_policy(connector, iam_client, ssm_client):
@@ -270,7 +282,28 @@ def test_connector_excluded_accounts_policy(connector, iam_client, ssm_client):
         ("iam:PassRole", {}, "implicitDeny"),
         ("iam:CreateAccessKey", {}, "implicitDeny"),
         ("s3:GetObject", {}, "implicitDeny"),
-        ("guardduty:GetFindings", {}, "implicitDeny"),
+        # GuardDuty's own copy of its findings, read with the detector's ID that ListDetectors returns.
+        ("guardduty:ListDetectors", {}, "allowed"),
+        ("guardduty:GetFindings", {}, "allowed"),
+        # Nothing else of GuardDuty: not its findings' list or statistics, its settings, its members or its
+        # administrator, and no write. Never probed live: a write would change the organization's GuardDuty.
+        ("guardduty:ListFindings", {}, "implicitDeny"),
+        ("guardduty:GetFindingsStatistics", {}, "implicitDeny"),
+        ("guardduty:GetDetector", {}, "implicitDeny"),
+        ("guardduty:ListMembers", {}, "implicitDeny"),
+        ("guardduty:GetMembers", {}, "implicitDeny"),
+        ("guardduty:GetAdministratorAccount", {}, "implicitDeny"),
+        ("guardduty:ArchiveFindings", {}, "implicitDeny"),
+        ("guardduty:UnarchiveFindings", {}, "implicitDeny"),
+        ("guardduty:UpdateFindingsFeedback", {}, "implicitDeny"),
+        ("guardduty:CreateSampleFindings", {}, "implicitDeny"),
+        # A filter can archive findings as they arrive.
+        ("guardduty:CreateFilter", {}, "implicitDeny"),
+        ("guardduty:StartMalwareScan", {}, "implicitDeny"),
+        ("guardduty:CreateDetector", {}, "implicitDeny"),
+        ("guardduty:UpdateDetector", {}, "implicitDeny"),
+        ("guardduty:DeleteDetector", {}, "implicitDeny"),
+        ("guardduty:DisassociateFromAdministratorAccount", {}, "implicitDeny"),
     ],
 )
 def test_connector_permissions_simulated(
@@ -628,6 +661,110 @@ def test_connector_queries_aggregator(connector, boto3_session, aws_region):
         with pytest.raises(ClientError) as err:
             call()
         assert err.value.response["Error"]["Code"] == "AccessDeniedException"
+
+
+def test_connector_guardduty_policy(connector, iam_client):
+    """
+    The connector role's policy guardduty-findings allows ListDetectors and GetFindings, and nothing else, each
+    on "*", since AWS lists no resource type for either, and with no condition: no service-specific key applies,
+    and the grant covers every Region on purpose, so no aws:RequestedRegion either.
+    """
+    statements = policy_statements(
+        iam_client.get_role_policy(
+            RoleName=connector["outputs"]["role_name"],
+            PolicyName="guardduty-findings",
+        )["PolicyDocument"]
+    )
+
+    assert len(statements) == 2
+    assert sorted(as_list(statement["Action"]) for statement in statements) == [
+        ["guardduty:GetFindings"],
+        ["guardduty:ListDetectors"],
+    ]
+    for statement in statements:
+        assert statement["Effect"] == "Allow"
+        assert as_list(statement["Resource"]) == ["*"]
+        assert "Condition" not in statement
+
+
+def test_connector_reads_guardduty_findings(connector, boto3_session, aws_region):
+    """
+    As the connector role, LoopProof lists the account's GuardDuty detector in the Region, and reads findings
+    with its ID: a made-up finding ID returns no finding, and no refusal. It can't list the findings, count
+    them or read the detector. The test only reads: the account's detector is its organization's, and a
+    sample finding would travel to Security Hub. Both reads are awaited together, until IAM applies the
+    policy to each. A failure shows GuardDuty's error code, never its message, which can name the detector's
+    ARN: messages never show a detector's ID.
+    """
+    outputs = connector["outputs"]
+    probe = ConnectorProbe(boto3_session, aws_region, outputs["role_arn"])
+    clients: List[Any] = []
+    listed: List[List[str]] = []
+    found: List[int] = []
+
+    def reads_findings() -> bool:
+        try:
+            guardduty = probe.session(
+                outputs["probe_role_arn"], connector["external_id"]
+            ).client("guardduty")
+            detector_ids = guardduty.list_detectors()["DetectorIds"]
+            if detector_ids:
+                # A finding ID of 32 hex digits that names no finding: GuardDuty answers with none, where
+                # a refusal would raise.
+                found.append(
+                    len(
+                        guardduty.get_findings(
+                            DetectorId=detector_ids[0],
+                            FindingIds=[secrets.token_hex(16)],
+                        )["Findings"]
+                    )
+                )
+        except ClientError as err:
+            code = err.response["Error"]["Code"]
+            # STS answers AccessDenied, GuardDuty AccessDeniedException, until IAM has the change.
+            if code in ("AccessDenied", "AccessDeniedException"):
+                return False
+            raise AssertionError(
+                f"reading GuardDuty as the connector role failed: {code}"
+            ) from None
+        clients.append(guardduty)
+        listed.append(detector_ids)
+        return True
+
+    wait_for(
+        reads_findings,
+        "the connector role can list GuardDuty's detectors and read findings",
+    )
+    detector_ids = listed[-1]
+    assert (
+        len(detector_ids) > 0
+    ), f"the test account needs GuardDuty in {aws_region}: ListDetectors returned no detector"
+    accounts_own = boto3_session.client(
+        "guardduty", region_name=aws_region
+    ).list_detectors()["DetectorIds"]
+    same_detectors = detector_ids == accounts_own
+    assert (
+        same_detectors
+    ), "ListDetectors as the connector role returned other detectors"
+    assert found[-1] == 0
+
+    guardduty = clients[-1]
+    detector_id = detector_ids[0]
+    # Reads only: a write, such as ArchiveFindings or CreateSampleFindings, would change the account's
+    # GuardDuty if the policy allowed it. test_connector_permissions_simulated checks those.
+    refused: List[Callable[[], Any]] = [
+        lambda: guardduty.list_findings(DetectorId=detector_id),
+        lambda: guardduty.get_detector(DetectorId=detector_id),
+        lambda: guardduty.get_findings_statistics(
+            DetectorId=detector_id, FindingStatisticTypes=["COUNT_BY_SEVERITY"]
+        ),
+    ]
+    for call in refused:
+        with pytest.raises(ClientError) as err:
+            call()
+        # The code alone: GuardDuty's message can name the detector's ARN.
+        code = err.value.response["Error"]["Code"]
+        assert code == "AccessDeniedException"
 
 
 def test_excluded_accounts_parameter(connector, ssm_client):

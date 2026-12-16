@@ -13,8 +13,9 @@ The LoopProof connector. LoopProof turns your AWS Security Hub findings into Lin
 the access it needs in your account, and nothing more:
 
 * a cross-account IAM role that LoopProof's control plane assumes, with an ExternalId, to read findings and set
-  their status and comment, and to read the tags of the resources they relate to: your ECR repositories' tags, and
-  queries of your Config aggregators, which return any configuration an aggregator holds, not only tags;
+  their status and comment, to read GuardDuty's own copy of its findings, and to read the tags of the resources they
+  relate to: your ECR repositories' tags, and queries of your Config aggregators, which return any configuration an
+  aggregator holds, not only tags;
 * an EventBridge rule that forwards Security Hub's "Findings Imported V2" events to LoopProof's event bus:
   GuardDuty's findings at every severity, and the other findings of the severities you choose, except the findings of
   the accounts you exclude;
@@ -32,6 +33,7 @@ permissions, a long-lived ExternalId in a tfvars file, and an ARN pasted into a 
 * grants the two IAM actions the Security Hub v2 APIs need, and denies any update but status and comment;
 * reads your ECR repositories' tags, and nothing else of ECR, and queries your Config aggregators, such as AWS Control
   Tower's, whose answers can hold any configuration an aggregator holds;
+* lists your GuardDuty detectors and reads GuardDuty's findings by their IDs, and nothing else of GuardDuty;
 * treats the ExternalId and the registration token as credentials: it reads both from SSM SecureString parameters
   in your account, never from its inputs, so neither is ever in your code or a tfvars file, and the token is in
   neither the plan nor the state;
@@ -47,6 +49,8 @@ permissions, a long-lived ExternalId in a tfvars file, and an ARN pasted into a 
 * Resource tags: `ecr:ListTagsForResource` on your account's repositories, and `config:SelectAggregateResourceConfig`
   on your account's Config aggregators in the module's Region, such as AWS Control Tower's, which returns any
   configuration they hold, not only tags
+* GuardDuty findings: `guardduty:ListDetectors` and `guardduty:GetFindings` in every Region, for the containers
+  Security Hub's copy of a GuardDuty finding can leave out (see [GuardDuty findings](#guardduty-findings))
 * Forwarding of new, updated and closed findings, GuardDuty's at every severity and the others' by OCSF severity, to a
   bus in another account and Region
 * Account exclusion: the findings of the accounts in `excluded_accounts` never leave your account, and the list is
@@ -281,8 +285,9 @@ module "loopproof_connector" {
   else: not the ExternalIds' or the token's.
 * A change takes effect on the next apply. Make it as you change the rest of your Terraform, by pull request;
   LoopProof doesn't ask why.
-* IAM can't limit `securityhub:GetFindings` to some accounts, so the connector role can still read an excluded
-  account's findings through `GetFindingsV2`. The list is how LoopProof knows to leave them out.
+* IAM can't limit `securityhub:GetFindings` or `guardduty:GetFindings` to some accounts, so the connector role can
+  still read an excluded account's findings through `GetFindingsV2`, and in GuardDuty's administrator account its
+  GuardDuty findings. The list is how LoopProof knows to leave them out.
 * EventBridge limits a rule's pattern to 4096 characters, which holds about 250 excluded accounts.
 
 ### Accepting risks
@@ -487,12 +492,45 @@ ways, and needs no input for either:
 Where neither read reaches the related resource, LoopProof marks the tags as not derived; it never holds a ticket
 back for them.
 
+### GuardDuty findings
+
+Security Hub's copy of a GuardDuty finding can leave out the containers GuardDuty lists under a Kubernetes workload or
+an ECS task, and GuardDuty's own copy has them (observed on 2026-12-16). The connector role may read that copy, in
+every Region, and needs no input for it:
+
+* `guardduty:GetFindings` returns findings by detector ID and finding ID: any finding of the account's detectors,
+  whole, and in GuardDuty's administrator account its members' findings too;
+* `guardduty:ListDetectors` returns the account's detector IDs in the Region, and nothing else. `GetFindings` needs
+  one: a member's finding names the member's detector, which GuardDuty refuses to its administrator account, and the
+  administrator account's own detector returns the same finding (observed on 2026-12-16).
+
+In an organization you install the connector in Security Hub's delegated administrator account. Where that account is
+GuardDuty's administrator account too, the role reads the members' findings; where GuardDuty's administrator is
+another account, the role reads only its own account's findings.
+
+AWS lists no resource type and no service-specific condition key for either action, so both are on
+`"Resource": "*"`, and IAM can't hold them to a detector or to some findings. The grant covers every Region on
+purpose, with no `aws:RequestedRegion` condition: GuardDuty is regional, and Security Hub's home Region collects the
+other Regions' findings. The role may do nothing else in GuardDuty: not read its settings, its members or its
+findings' list, and not write. See
+[Security](https://infrahouse.github.io/terraform-aws-loopproof-connector/security/#permissions).
+
 ### Events are refused until LoopProof proves the account
 
 Until LoopProof has proven your account (a later onboarding step, in which it assumes the role), its bus refuses
 your events. EventBridge doesn't retry a permission error; without a dead-letter queue, it drops the event and
 counts it in the rule's `FailedInvocations` metric. Nothing is lost: once the account is proven, LoopProof imports
 your findings' history through the connector role. You don't need to debug those failures.
+
+### Upgrading from 1.5.0
+
+Change the module's version and apply. The plan adds the connector role's policy `guardduty-findings`, its read of
+GuardDuty's findings, and changes the role's description, which names them, and its `module_version` tag, in place; it
+replaces nothing, and the role doesn't register again. LoopProof doesn't read GuardDuty's copy yet. On 1.5.0, reading
+Security Hub's findings and setting their status and comment, the tag reads and the forwarding work as they do on
+this release; once LoopProof starts to read GuardDuty's copy, it can't on 1.5.0, so it can't name the container of a
+GuardDuty finding whose Security Hub copy leaves it out. See
+[Upgrading](https://infrahouse.github.io/terraform-aws-loopproof-connector/upgrading/).
 
 ### Upgrading from 1.4.0
 
@@ -584,6 +622,7 @@ No modules.
 | [aws_iam_role_policy.connector_accept_rules](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
 | [aws_iam_role_policy.connector_config_aggregator](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
 | [aws_iam_role_policy.connector_excluded_accounts](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
+| [aws_iam_role_policy.connector_guardduty_findings](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
 | [aws_iam_role_policy.connector_repository_tags](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
 | [aws_iam_role_policy.connector_tenant_settings](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
 | [aws_iam_role_policy.forwarder](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/iam_role_policy) | resource |
@@ -595,6 +634,7 @@ No modules.
 | [aws_iam_policy_document.connector_accept_rules](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document) | data source |
 | [aws_iam_policy_document.connector_config_aggregator](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document) | data source |
 | [aws_iam_policy_document.connector_excluded_accounts](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document) | data source |
+| [aws_iam_policy_document.connector_guardduty_findings](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document) | data source |
 | [aws_iam_policy_document.connector_permissions](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document) | data source |
 | [aws_iam_policy_document.connector_repository_tags](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document) | data source |
 | [aws_iam_policy_document.connector_tenant_settings](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/data-sources/iam_policy_document) | data source |

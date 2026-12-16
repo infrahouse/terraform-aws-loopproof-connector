@@ -18,9 +18,10 @@ It creates:
   `loopproof-<environment>-*` in `control_plane_account_id`, plus `sts:ExternalId` from the ExternalIds
   parameter, below), allowed
   `securityhub:GetFindings` and `securityhub:BatchUpdateFindings` (its policy `security-hub-findings`), the latter
-  limited by Deny statements on `securityhub:OCSFSyntaxPath/*` to status and comment; and two reads for the tags
+  limited by Deny statements on `securityhub:OCSFSyntaxPath/*` to status and comment; two reads for the tags
   LoopProof derives from a related resource, such as an ECR image's repository (IH-120), the second of which returns
-  any configuration an aggregator holds, not only tags. The role's description names all of them:
+  any configuration an aggregator holds, not only tags; and two reads of GuardDuty's own copy of its findings
+  (IH-239). The role's description names all of them:
   - `ecr:ListTagsForResource` on `arn:<partition>:ecr:*:<account>:repository/*`, every repository of the account in
     every Region (`ecr-repository-tags`). `tag:GetResources` would serve too, but takes no resource ARN and reads
     every tagged resource's tags;
@@ -29,6 +30,18 @@ It creates:
     `aws-controltower-GuardrailsComplianceAggregator`, which LoopProof queries by its name. IAM names an aggregator
     by an ARN that ends in a generated ID, so the grant covers every aggregator there, and matches nothing where there
     is none: no input and no lookup (Aleks, 2026-10-27, over an opt-in exact-ARN lookup through Cloud Control);
+  - `guardduty:ListDetectors` and `guardduty:GetFindings` on `*` (`guardduty-findings`), and nothing else of
+    GuardDuty. Security Hub's copy of a GuardDuty finding can leave out the containers GuardDuty lists under a
+    Kubernetes workload or an ECS task, GuardDuty's own copy has them, and Security Hub's copy carries the finding's
+    ID in `finding_info.uid_alt` (observed on 2026-12-16). The role may read GuardDuty's copy by that ID, in the
+    finding's Region, for LoopProof to name the container. GuardDuty refuses its administrator account a member's
+    detector ID, the one in the finding's ARN, and returns the member's finding with the administrator account's
+    own, which `ListDetectors` returns (observed on 2026-12-16; the two actions, Aleks, 2026-12-16). In an
+    organization the connector is in Security Hub's delegated administrator account: where that account is
+    GuardDuty's administrator account too, the role reads the members' findings, and elsewhere only its own. AWS
+    lists no resource type and no service-specific condition key for either action, so the grant reaches every
+    finding of the account's detectors, and in GuardDuty's administrator account its members' findings too; it
+    covers every Region on purpose, with no `aws:RequestedRegion` condition;
 - `loopproof-<environment>-findings`: an EventBridge rule for "Findings Imported V2" events whose finding has an
   OCSF `severity_id` among `severities`, or (`$or`) is GuardDuty's (`metadata.product.name`), at any severity
   (`local.every_severity_products`; IH-65, Aleks, 2026-10-27), and, when `excluded_accounts` isn't empty, beside the
@@ -120,8 +133,9 @@ So are:
   `{"threat_response":"High","vuln_remediation":"High"},"ticket_budget_per_hour":20}`, one line
   (`DEFAULT_TENANT_SETTINGS_JSON` in `tests/conftest.py`). A new setting changes every tenant's bytes, and so makes a
   new version for each on its upgrade: add one only with a decision like IH-156's;
-- the reads LoopProof calls with the connector role: `ListTagsForResource` on a repository's ARN, and
-  `SelectAggregateResourceConfig` with the aggregator's name, `aws-controltower-GuardrailsComplianceAggregator`.
+- the reads LoopProof calls with the connector role: `ListTagsForResource` on a repository's ARN,
+  `SelectAggregateResourceConfig` with the aggregator's name, `aws-controltower-GuardrailsComplianceAggregator`,
+  `ListDetectors` in a finding's Region, and `GetFindings` there with that detector and up to 50 finding IDs a call.
 
 0.3.0's `external_ids` and `registration_token` inputs and `registered` output went in IH-114's major release.
 
@@ -174,7 +188,12 @@ resources too: `test_data/connector` creates the ECR repository `loopproof-pytes
 aggregator `loopproof-pytest-aggregator`, over the test account and Region, a stand-in for Control Tower's, which
 `test_module.py` queries as the connector role. Never give a stand-in Control Tower's name:
 `PutConfigurationAggregator` also updates an existing aggregator of that name, so in an account that has Control
-Tower's, the tests would take it over and then delete it.
+Tower's, the tests would take it over and then delete it. GuardDuty's detector isn't a stand-in: the test account has
+one in `us-west-2`, which its organization manages, and `test_module.py` lists it as the connector role and reads a
+made-up finding ID with it. Create no detector and no sample finding: GuardDuty allows one detector per account and
+Region ([CreateDetector](https://docs.aws.amazon.com/guardduty/latest/APIReference/API_CreateDetector.html)), and a
+sample finding travels to Security Hub and on to LoopProof's staging. Probe no GuardDuty write live; the simulator
+covers the writes.
 
 | File | Covers |
 |------|--------|
@@ -182,7 +201,7 @@ Tower's, the tests would take it over and then delete it.
 | `tests/test_registration_refused.py` | A 401 on the first registration, its message, the tainted retry |
 | `tests/test_registration.py` | No later call; `-replace`; a replaced role; retries; 4xx; no `curl` |
 | `tests/test_register_script.py` | `files/register.sh` with a stand-in `curl`: token on stdin only (no AWS) |
-| `tests/test_module.py` | Install, outputs, ExternalId exposure, trust, permissions, tags, forwarding, `[]`, no rule |
+| `tests/test_module.py` | Install, outputs, leaks, trust, permissions, tags, GuardDuty, forwarding, `[]`, no rule |
 | `tests/test_excluded_accounts.py` | Two accounts excluded: pattern, matching, parameter, plan, reordering |
 | `tests/test_excluded_accounts_change.py` | `[]` → `[account]` → `[]`, each in place, then an empty plan |
 | `tests/test_accept_rules.py` | Rules of each shape in both inputs: a parameter each, exact bytes, kind, the read |
@@ -191,7 +210,7 @@ Tower's, the tests would take it over and then delete it.
 | `tests/test_tenant_settings_change.py` | Defaults → a target → left out, each a new SSM version, an empty plan |
 | `tests/test_forwarding_pattern.py` | The rule alone, planned: default and widened `severities`, exclusions or not |
 | `tests/test_rotation.py` | The parameter `[old]` → `[old, new]` → `[new]` without a failed AssumeRole |
-| `tests/test_upgrade.py` | 1.4.0 from the registry, with its rules' shapes, then this checkout: no rule's bytes move |
+| `tests/test_upgrade.py` | 1.5.0 from the registry, with its rules' shapes, then this checkout: no rule's bytes move |
 | `tests/test_validation.py` | Inputs, each accept rule's shape, the settings and their bytes, ExternalIds, at plan |
 
 The forwarding tests judge every pattern with EventBridge's `TestEventPattern`, never the JSON alone, for GuardDuty,
@@ -210,12 +229,13 @@ of its own, as `test_excluded_accounts_change.py` does.
 
 `test_upgrade.py` installs `test_data/upgrade`, a tenant's root, at `UPGRADE_FROM_VERSION` from the registry, by writing
 `main_override.tf` (gitignored) to swap the module's source, then removes it and plans this checkout: only `ADDED` may
-be created, only `UPDATED`'s attributes may change, besides the role's `module_version` tag at a release, and nothing
-registers again. The root holds an accept rule of every shape that release takes, and each rule's parameter must keep
-its value and its SSM version through the upgrade: LoopProof numbers a rule's versions by its bytes. A change to the
-rule shows the forwarder role's trust policy as known after apply, since the policy names the rule's ARN; the test
-checks the apply leaves it as it was. A change that adds or changes a resource updates `ADDED` or `UPDATED`, and moves
-`UPGRADE_FROM_VERSION` to the latest release. Don't name it `*MODULE_VERSION`: bumpversion would rewrite it.
+be created, only `UPDATED`'s attributes may change, and of the connector role only `ROLE_UPDATED`'s, besides its
+`module_version` tag at a release, never its trust policy, and nothing registers again. The root holds an accept rule
+of every shape that release takes, and each rule's parameter must keep its value and its SSM version through the
+upgrade, as the tenant's settings' must: LoopProof numbers their versions by their bytes. A change to the rule shows
+the forwarder role's trust policy as known after apply, since the policy names the rule's ARN; the test checks the
+apply leaves it as it was. A change that adds or changes a resource updates `ADDED`, `UPDATED` or `ROLE_UPDATED`, and
+moves `UPGRADE_FROM_VERSION` to the latest release. Don't name it `*MODULE_VERSION`: bumpversion would rewrite it.
 
 `test_rotation.py` takes about 20 minutes on purpose. After a trust policy change, STS refuses a newly added
 ExternalId now and then for a few minutes (a value listed before and after is never refused), so each step waits

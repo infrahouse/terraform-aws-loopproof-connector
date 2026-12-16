@@ -8,6 +8,9 @@ your Security Hub findings into Linear tickets, and nothing more:
 * **Resource tags.** For the findings whose resource carries none, the role reads your ECR repositories' tags, and
   queries your Config aggregators, such as AWS Control Tower's, for the tags of your other accounts' resources. A
   query can return any configuration an aggregator holds, not only tags.
+* **GuardDuty findings.** For the containers that Security Hub's copy of a GuardDuty finding can leave out (see
+  [GuardDuty findings](architecture.md#guardduty-findings)), the role may list your GuardDuty detectors and read
+  GuardDuty's own copy of a finding, whole, in every Region.
 * **Forwarding.** An EventBridge rule sends Security Hub's "Findings Imported V2" events to LoopProof's event bus,
   GuardDuty's findings at every severity and the others of the severities you choose, through a role that may only
   put events on that bus.
@@ -26,6 +29,7 @@ your Security Hub findings into Linear tickets, and nothing more:
   status and comment
 * Tags: `ecr:ListTagsForResource` on your account's repositories, and `config:SelectAggregateResourceConfig` on your
   account's aggregators in the module's Region, which returns more than tags
+* In GuardDuty, `guardduty:ListDetectors` and `guardduty:GetFindings` only, in every Region
 * Forwarding of new, updated and closed findings, GuardDuty's at every severity and the others' by OCSF severity,
   across accounts and Regions
 * Account exclusion at the edge, with the list published for LoopProof in SSM
