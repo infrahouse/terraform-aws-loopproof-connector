@@ -2,10 +2,12 @@
 # Registers the connector role with LoopProof: one HTTPS POST with curl, the registration token in the
 # Authorization header. registration.tf runs it from the terraform_data resource, with:
 #
-#   LOOPPROOF_REGISTRATION_TOKEN   the token, from the ephemeral read of the tenant's parameter
+#   LOOPPROOF_REGISTRATION_TOKEN   the token, from the ephemeral read of the tenant's parameter, or from the
+#                                  module's registration_token input
 #   LOOPPROOF_REGISTRATION_URL     where to POST
 #   LOOPPROOF_REGISTRATION_BODY    {"role_arn": ..., "region": ...}, as JSON
-#   LOOPPROOF_TOKEN_PARAMETER_ARN  the token's parameter, which the messages name
+#   LOOPPROOF_TOKEN_PARAMETER_ARN  the token's parameter, which the messages name; empty when the token comes from
+#                                  the input, which they name instead
 #   LOOPPROOF_ROLE_ARN             the messages give both, to paste into LoopProof's onboarding instead
 #   LOOPPROOF_REGION
 #
@@ -67,18 +69,26 @@ if [ -n "$curl_version" ]; then
 fi
 
 not_a_token() {
-    printf '%s\n' \
-        "The SSM parameter $LOOPPROOF_TOKEN_PARAMETER_ARN doesn't hold a registration token:" \
-        "a token starts with \"lprt_\" and holds no spaces. Put the registration token LoopProof showed you in it, or" \
-        "a new one, and apply again."
+    if [ -n "$LOOPPROOF_TOKEN_PARAMETER_ARN" ]; then
+        printf '%s\n' \
+            "The SSM parameter $LOOPPROOF_TOKEN_PARAMETER_ARN doesn't hold a registration token:" \
+            "a token starts with \"lprt_\" and holds no spaces. Put the registration token LoopProof showed you in" \
+            "it, or a new one, and apply again."
+    else
+        printf '%s\n' \
+            "The connector's registration_token input isn't a registration token: a token starts with \"lprt_\" and" \
+            "holds no spaces. Set the variable behind it to the registration token LoopProof showed you, or a new" \
+            "one, in your runner's secrets, and apply again."
+    fi
     new_token_from
     paste_instead
     exit 1
 }
 
-# The messages name the parameter, never what it holds.
+# The messages name the parameter or the input, never what it holds. Only a parameter holds the placeholder.
 case $LOOPPROOF_REGISTRATION_TOKEN in
     unset)
+        [ -n "$LOOPPROOF_TOKEN_PARAMETER_ARN" ] || not_a_token
         printf '%s\n' \
             "The SSM parameter $LOOPPROOF_TOKEN_PARAMETER_ARN still holds the placeholder \"unset\"." \
             "Put the registration token LoopProof showed you in it, or a new one, and apply again."
@@ -127,9 +137,16 @@ while :; do
             printf 'LoopProof refused the connector registration: HTTP/%s\n' "$status"
             printf "LoopProof's answer: "
             cat "$answer_file"
-            printf '\n%s\n' \
-                "Get a new registration token in LoopProof and put it in the SSM parameter" \
-                "$LOOPPROOF_TOKEN_PARAMETER_ARN, then apply again."
+            printf '\n'
+            if [ -n "$LOOPPROOF_TOKEN_PARAMETER_ARN" ]; then
+                printf '%s\n' \
+                    "Get a new registration token in LoopProof and put it in the SSM parameter" \
+                    "$LOOPPROOF_TOKEN_PARAMETER_ARN, then apply again."
+            else
+                printf '%s\n' \
+                    "Get a new registration token in LoopProof and set the variable behind the connector's" \
+                    "registration_token input to it, in your runner's secrets, then apply again."
+            fi
             new_token_from
             paste_instead
             exit 1

@@ -6,7 +6,8 @@ any user of the machine could read it in the process list, and the script must n
 
 The script can't tell whether LoopProof has proven the tenant's account, so every failure says what
 to do both before and after: where a new registration token comes from, and that LoopProof takes the
-role's ARN and Region pasted into its onboarding only before.
+role's ARN and Region pasted into its onboarding only before. It can tell where the token comes from, a
+parameter or a variable, and its messages say where a new one goes.
 """
 
 import os
@@ -23,6 +24,7 @@ from tests.conftest import (
     NEW_TOKEN_BEFORE_PROOF,
     NO_PASTE_AFTER_PROOF,
     PASTE_BEFORE_PROOF,
+    PLACEHOLDER,
     REGISTRATION_ATTEMPTS,
     new_registration_token,
     path_without,
@@ -37,6 +39,15 @@ TOKEN_PARAMETER_ARN = (
     "arn:aws:ssm:us-west-2:111122223333:parameter/loopproof/pytest/registration-token"
 )
 BODY = f'{{"role_arn":"{ROLE_ARN}","region":"us-west-2"}}'
+# Where the messages say a new token goes: the parameter, or for a token from a variable, the runner's secrets.
+PUT_IN_PARAMETER = (
+    "Get a new registration token in LoopProof and put it in the SSM parameter"
+    f" {TOKEN_PARAMETER_ARN}, then apply again."
+)
+SET_VARIABLE = (
+    "Get a new registration token in LoopProof and set the variable behind the connector's registration_token"
+    " input to it, in your runner's secrets, then apply again."
+)
 
 # Answers like curl -sS --fail-with-body: the body to --output, the HTTP version and status from
 # --write-out, exit 22 on an HTTP error, for "drop" no answer, as curl reports an empty reply, and for
@@ -96,6 +107,7 @@ def run_script(
     answers: List[str],
     curl_version: str = "8.7.1",
     curl: bool = True,
+    token_parameter_arn: str = TOKEN_PARAMETER_ARN,
 ) -> Dict[str, object]:
     """
     Run the script with the stand-ins for curl and sleep.
@@ -105,6 +117,7 @@ def run_script(
     :param answers: The stand-in's answers, one per call; the last repeats.
     :param curl_version: The version the stand-in reports.
     :param curl: Whether curl is on PATH at all; without it, neither the stand-in nor the real one is.
+    :param token_parameter_arn: The token's parameter; empty when the token comes from a variable.
     :return: The script's exit code and output, each call's arguments and standard input, and the
         delays it slept.
     """
@@ -127,7 +140,7 @@ def run_script(
             "LOOPPROOF_REGISTRATION_TOKEN": token,
             "LOOPPROOF_REGISTRATION_URL": "https://api.loopproof.invalid/connector/registrations",
             "LOOPPROOF_REGISTRATION_BODY": BODY,
-            "LOOPPROOF_TOKEN_PARAMETER_ARN": TOKEN_PARAMETER_ARN,
+            "LOOPPROOF_TOKEN_PARAMETER_ARN": token_parameter_arn,
             "LOOPPROOF_ROLE_ARN": ROLE_ARN,
             "LOOPPROOF_REGION": "us-west-2",
         },
@@ -207,25 +220,37 @@ def test_token_on_stdin_only(
     assert token not in result["output"]
 
 
+@pytest.mark.parametrize(
+    "token_parameter_arn, where, not_where",
+    [
+        (TOKEN_PARAMETER_ARN, PUT_IN_PARAMETER, "runner"),
+        ("", SET_VARIABLE, "SSM parameter"),
+    ],
+    ids=["parameter", "variable"],
+)
 def test_refusal_message(
-    aws_provider_version, tmp_path
+    aws_provider_version, tmp_path, token_parameter_arn, where, not_where
 ):  # pylint: disable=unused-argument
     """
-    A 4xx prints the status, LoopProof's answer, to get a new token and where it comes from, and what to
-    paste instead before LoopProof has proven the account.
+    A 4xx prints the status, LoopProof's answer, to get a new token, where it goes and where it comes from, and
+    what to paste instead before LoopProof has proven the account.
     """
-    result = run_script(str(tmp_path), new_registration_token(), ["401"])
+    result = run_script(
+        str(tmp_path),
+        new_registration_token(),
+        ["401"],
+        token_parameter_arn=token_parameter_arn,
+    )
     output = " ".join(result["output"].split())
 
     assert "LoopProof refused the connector registration: HTTP/1.1 401" in output
     assert 'LoopProof\'s answer: {"detail": "the stand-in answered 401"}' in output
     assert (
-        "Get a new registration token in LoopProof and put it in the SSM parameter"
-        f" {TOKEN_PARAMETER_ARN}, then apply again."
-        f" {NEW_TOKEN_BEFORE_PROOF} {NEW_TOKEN_AFTER_PROOF}"
+        f"{where} {NEW_TOKEN_BEFORE_PROOF} {NEW_TOKEN_AFTER_PROOF}"
         f" {PASTE_BEFORE_PROOF} Role ARN: {ROLE_ARN} Region: us-west-2"
         f" {NO_PASTE_AFTER_PROOF}" in output
     )
+    assert not_where not in output
 
 
 @pytest.mark.parametrize(
@@ -252,6 +277,33 @@ def test_not_a_token(
     )
     if echo is not None:
         assert echo not in result["output"]
+
+
+@pytest.mark.parametrize(
+    "token",
+    ["", PLACEHOLDER, "lprt_", "lprt_with space", "tok_" + "x" * 32],
+    ids=["empty", "placeholder", "prefix-only", "whitespace", "wrong-prefix"],
+)
+def test_variable_not_a_token(
+    aws_provider_version, tmp_path, token
+):  # pylint: disable=unused-argument
+    """
+    A token from a variable that isn't a token, which the input's check refuses at plan where the value is known,
+    fails before any call too, naming the input, not a parameter nor the value.
+    """
+    result = run_script(str(tmp_path), token, ["200"], token_parameter_arn="")
+    output = " ".join(result["output"].split())
+
+    assert result["returncode"] == 1
+    assert result["calls"] == []
+    assert (
+        "The connector's registration_token input isn't a registration token: a token starts with"
+        ' "lprt_" and holds no spaces. Set the variable behind it to the registration token LoopProof showed'
+        " you, or a new one, in your runner's secrets, and apply again." in output
+    )
+    assert "SSM parameter" not in output
+    if token not in ["", "lprt_"]:
+        assert token not in output
 
 
 @pytest.mark.parametrize(
@@ -282,6 +334,15 @@ FAILURES = [
     pytest.param({"answers": ["401"]}, 1, True, id="401"),
     pytest.param({"answers": ["409"]}, 1, True, id="409"),
     pytest.param({"answers": ["429"]}, 1, True, id="429"),
+    pytest.param(
+        {"answers": ["401"], "token_parameter_arn": ""}, 1, True, id="401-variable"
+    ),
+    pytest.param(
+        {"token": "tok_" + "x" * 32, "token_parameter_arn": ""},
+        0,
+        True,
+        id="wrong-prefix-variable",
+    ),
     pytest.param({"token": "unset"}, 0, True, id="placeholder"),
     pytest.param({"token": "lprt_with space"}, 0, True, id="whitespace"),
     pytest.param({"token": "tok_" + "x" * 32}, 0, True, id="wrong-prefix"),
@@ -304,7 +365,7 @@ def failed_run(directory: str, how: Dict[str, object]) -> Dict[str, object]:
 
     :param directory: An empty directory for the stand-ins and their records.
     :param how: What makes it fail: ``token``, ``answers``, ``curl_version`` or ``curl``, as
-        :func:`run_script` takes them; a new token and a 200 otherwise.
+        :func:`run_script` takes them, a new token and a 200 otherwise; and ``token_parameter_arn``.
     :return: What :func:`run_script` returns, with the token it ran with.
     """
     token = how.get("token", new_registration_token())
@@ -314,6 +375,7 @@ def failed_run(directory: str, how: Dict[str, object]) -> Dict[str, object]:
         how.get("answers", ["200"]),
         how.get("curl_version", "8.7.1"),
         curl=how.get("curl", True),
+        token_parameter_arn=how.get("token_parameter_arn", TOKEN_PARAMETER_ARN),
     )
     return {**result, "token": token}
 
