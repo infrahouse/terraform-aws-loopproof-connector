@@ -16,7 +16,7 @@ It creates:
 
 - `loopproof-<environment>-connector`: a role the control plane assumes (`aws:PrincipalArn` matching
   `loopproof-<environment>-*` in `control_plane_account_id`, plus `sts:ExternalId` from the ExternalIds
-  parameter, below), allowed
+  parameter or the `external_ids` input, below), allowed
   `securityhub:GetFindings` and `securityhub:BatchUpdateFindings` (its policy `security-hub-findings`), the latter
   limited by Deny statements on `securityhub:OCSFSyntaxPath/*` to status and comment; two reads for the tags
   LoopProof derives from a related resource, such as an ECR image's repository (IH-120), the second of which returns
@@ -73,29 +73,50 @@ It creates:
   level, any value LoopProof's `tenant_settings` table refuses, and an SLA target longer than a less severe one's;
   each mistake gets one message, so a later check passes what an earlier one refuses. A validation can't refer to a
   local that depends on its own variable (Terraform reports a cycle), so the checks repeat their expressions;
-- `terraform_data.registration`, keyed on the role's ARN, whose `local-exec` runs `/bin/sh files/register.sh` once,
-  when the resource is created: on the apply that creates the role, when the role is replaced, and with
-  `terraform apply -replace`. The script POSTs `{"role_arn": ..., "region": ...}` to `registration_url` with `curl`,
-  the token from the token parameter in `Authorization`, retrying connection errors and 5xx, never a 4xx. A failure
-  fails the apply and taints the resource, so the next apply calls again. `region` is the AWS provider's Region,
-  where the tenant applies the module: LoopProof reads the tenant's Security Hub there, and an IAM ARN carries no
-  Region. What a failure tells the tenant to do depends on whether LoopProof has proven the account, which the
-  script can't see, so its messages say both: a new token comes from LoopProof's onboarding before and from the
-  Settings page after, where an admin mints one that registers only the tenant's role; and the role's ARN and
-  Region, which every failure prints, are a paste into onboarding only before (`tests/test_register_script.py`).
+- `terraform_data.registration`, keyed on the role's ARN, whose `local-exec` runs `/bin/sh files/register.sh` once, when
+  the resource is created: on the apply that creates the role, when the role is replaced, and with
+  `terraform apply -replace`. The script POSTs `{"role_arn": ..., "region": ...}` to `registration_url` with `curl`, the
+  token from the token parameter, or the `registration_token` input, in `Authorization`, retrying connection errors and
+  5xx, never a 4xx. A failure fails the apply and taints the resource, so the next apply calls again. Nothing that
+  decides a replacement may refer to the token: before 1.0.0 a token that stayed set called LoopProof on every plan and
+  apply, and that mustn't come back. `region` is
+  the AWS provider's Region, where the tenant applies the module: LoopProof reads the tenant's Security Hub there, and
+  an IAM ARN carries no Region. What a failure tells the tenant to do depends on whether LoopProof has proven the
+  account, which the script can't see, so its messages say both: a new token comes from LoopProof's onboarding before
+  and from the Settings page after, where an admin mints one that registers only the tenant's role; and the role's ARN
+  and Region, which every failure prints, are a paste into onboarding only before (`tests/test_register_script.py`).
 
-The tenant's root creates two SSM SecureString parameters, `/loopproof/<environment>/external-ids` (a JSON list) and
-`/loopproof/<environment>/registration-token`, with the write-only placeholder `unset` (`value_wo`, Terraform 1.11),
-and passes their ARNs ("Part 1" in the docs; `test_data/connector` does it as the README says). The module reads the
-ExternalIds with `data "aws_ssm_parameter"` (`external_ids.tf`), whose postconditions refuse the placeholder, then
-anything but a JSON list of one or two ExternalIds, before `local.external_ids` decodes it; and the token with
-`ephemeral "aws_ssm_parameter"` (`registration.tf`). On a new root's first apply, both ARNs are unknown at plan, so
-both reads wait for the parameters, and the run stops at the placeholder: apply, fill, apply.
+The ExternalIds and the registration token each come from one of two inputs, and both the same way: from SSM parameters,
+which is what LoopProof's onboarding generates, or from variables, for a tenant whose Terraform may not decrypt SSM
+parameters (IH-242; the charter's decision 11, step 2, "Without SSM").
+
+**From SSM parameters.** The tenant's root creates two SSM SecureString parameters,
+`/loopproof/<environment>/external-ids` (a JSON list) and `/loopproof/<environment>/registration-token`, with the
+write-only placeholder `unset` (`value_wo`, Terraform 1.11), and passes their ARNs ("Part 1" in the docs;
+`test_data/connector` does it as the README says). The module reads the ExternalIds with `data "aws_ssm_parameter"`
+(`external_ids.tf`), whose postconditions refuse the placeholder, then anything but a JSON list of one or two
+ExternalIds, before `local.external_ids` decodes it; and the token with `ephemeral "aws_ssm_parameter"`
+(`registration.tf`). On a new root's first apply, both ARNs are unknown at plan, so both reads wait for the parameters,
+and the run stops at the placeholder: apply, fill, apply.
+
+**From variables.** The root has no Part 1, and passes `external_ids` (sensitive, with the parameter's check) and
+`registration_token` (sensitive and ephemeral, its shape checked at plan) from variables whose values the tenant's
+runner sets at run time, as `TF_VAR_` environment variables from its own secrets. One apply registers
+(`test_data/variables`, `examples/variables`). `local.external_ids`, which the trust policy is built from, and
+`files/register.sh` are the same either way; the script's messages name the input instead of a parameter when
+`LOOPPROOF_TOKEN_PARAMETER_ARN` is empty.
+
+The checks of one source are validations of the two ARN inputs (`variables.tf`), which may refer to a sensitive or an
+ephemeral value in a condition, and in no message. `local.values_from_variables`, whether `external_ids` is set, gives
+the module's two reads their `count`, and so decides the way for both values: at plan a `count` can't depend on Part
+1's ARNs, unknown on a new root's first apply, nor on an ephemeral value. So the module refuses one value from each.
+The one combination a plan can't see is a value set from a variable beside an ARN that is still unknown: the apply
+refuses it, before the connector role and the registration (`test_first_apply_sources.py`).
 
 ### Interface contract
 
-LoopProof's onboarding generates the module call, so the variable names (`environment`,
-`control_plane_account_id`, `external_ids_parameter_arn`, `registration_token_parameter_arn`, `event_bus_arn`,
+LoopProof's onboarding generates the module call, so the variable names (`environment`, `control_plane_account_id`,
+`external_ids_parameter_arn`, `registration_token_parameter_arn`, `external_ids`, `registration_token`, `event_bus_arn`,
 `registration_url`, `severities`, `excluded_accounts`, `threat_accept_rules`, `vulnerability_accept_rules`,
 `tenant_settings`) and outputs (`role_arn`, `region`, `role_name`, `event_rule_arn`, `excluded_accounts_parameter`,
 `accept_rules_parameter_path`, `tenant_settings_parameter`) are a contract. Don't rename them without a major version.
@@ -105,6 +126,8 @@ So are:
   reads, and the token in `Authorization: Bearer`;
 - the ExternalIds parameter's value, a JSON list of one or two ExternalIds, and the placeholder `unset` that both
   parameters hold until the tenant fills them, which LoopProof's generated Part 1 creates;
+- that the call LoopProof generates, with the two ARNs and without the two values, validates with no diagnostic:
+  infrahouse/loopproof checks that against each release, so don't deprecate the ARN inputs (`test_no_diagnostics`);
 - the excluded accounts' parameter, its name and its value, a JSON list of account IDs, which LoopProof reads with
   the connector role;
 - the accept rules' parameters, which LoopProof reads by path with the connector role: the path
@@ -137,7 +160,8 @@ So are:
   `SelectAggregateResourceConfig` with the aggregator's name, `aws-controltower-GuardrailsComplianceAggregator`,
   `ListDetectors` in a finding's Region, and `GetFindings` there with that detector and up to 50 finding IDs a call.
 
-0.3.0's `external_ids` and `registration_token` inputs and `registered` output went in IH-114's major release.
+0.3.0's `external_ids` and `registration_token` inputs and `registered` output went in IH-114's major release. The
+inputs of those names since IH-242 are new: optional, beside the ARNs, and the token ephemeral and used once.
 
 What the rule forwards is part of the contract too: every GuardDuty finding, whatever its severity, and every other
 finding at a severity in `severities` (IH-65, Aleks, 2026-10-27). LoopProof decides what it acts on, so GuardDuty's
@@ -150,20 +174,31 @@ matches an array when any element matches.
 
 ### Credentials
 
-The ExternalIds and the registration token are credentials, and neither is an input. Never put them in an output, a
-tag, a description, or a message: the checks' messages name the parameter, never the value. The trust policy is
-wrapped in `sensitive()` because Terraform doesn't carry the parameter value's sensitivity into
-`aws_iam_policy_document.json`; never `nonsensitive()` it. The token stays ephemeral: it reaches `files/register.sh`
+The ExternalIds and the registration token are credentials. Each comes from an SSM parameter or, since IH-242, from a
+variable, and a variable is code where its value isn't: never write a value in code, a comment, an example or a tfvars
+file, and have the docs say to set both as `TF_VAR_` environment variables from the runner's secrets. The charter
+rejects a value in code and two handlings for the two values, so every page shows both ways whole, and says to keep the
+token after the registration, in its parameter or in the runner's secrets. Never put a value in an output, a tag, a
+description, or a message: the checks' messages name the parameter or the input, never the value, and Terraform hides a
+message that refers to a sensitive value. The trust policy is wrapped in `sensitive()` because Terraform doesn't carry
+either source's sensitivity into `aws_iam_policy_document.json`; never `nonsensitive()` it. The one `nonsensitive()` is
+of whether `external_ids` is set. The token stays ephemeral: it reaches `files/register.sh`
 through the provisioner's `environment`, never its `command`, and `curl` through standard input, never an argument.
 Terraform suppresses the provisioner's output because of it, but shows all of it in the error when the script fails,
 so the script prints what to do and never the token, the request or `set -x`. The module uses no AWS CLI.
+
+The docs ask for Terraform 1.10.5 for the install from variables, though the module takes 1.10: 1.10.0 refuses to apply
+a saved plan while a root variable that isn't ephemeral is set in the environment, and prints its value, the ExternalId
+(observed on 2026-12-16).
 
 The ARN inputs aren't sensitive: the checks' messages must name the parameter, and Terraform hides any message that
 holds a sensitive value. So Terraform prints a malformed ARN beside its validation error, as for any string input.
 
 The tests check plan and apply output, the outputs, the state, a saved plan and a `TF_LOG=DEBUG` log for both values
-(`test_bootstrap.py`). At DEBUG the AWS provider logs its reads' responses but an ephemeral resource's: the token
-shows there only in the refresh of Part 1's parameter, which is the root's, not the module's.
+(`test_bootstrap.py`, and `test_variables.py` for an install from variables). At DEBUG the AWS provider logs its reads'
+responses but an ephemeral resource's: the token shows there only in the refresh of Part 1's parameter, which is the
+root's, not the module's, and never in an install from variables. The ExternalIds show in Terraform's log at WARN too,
+in its warning on the role's plan, which quotes the trust policy.
 
 ## Commands
 
@@ -198,6 +233,9 @@ covers the writes.
 | File | Covers |
 |------|--------|
 | `tests/test_bootstrap.py` | Apply, fill, apply without `-target`; both placeholders; the request; leaks |
+| `tests/test_first_apply_sources.py` | A value set both ways beside Part 1's unknown ARNs: the apply refuses it |
+| `tests/test_variables.py` | An install from `TF_VAR_` variables: saved plan, one call, AssumeRole, no decryption, leaks |
+| `tests/test_variables_change.py` | From variables: two ExternalIds, then one; a replaced role; a refused token |
 | `tests/test_registration_refused.py` | A 401 on the first registration, its message, the tainted retry |
 | `tests/test_registration.py` | No later call; `-replace`; a replaced role; retries; 4xx; no `curl` |
 | `tests/test_register_script.py` | `files/register.sh` with a stand-in `curl`: token on stdin only (no AWS) |
@@ -210,8 +248,8 @@ covers the writes.
 | `tests/test_tenant_settings_change.py` | Defaults → a target → left out, each a new SSM version, an empty plan |
 | `tests/test_forwarding_pattern.py` | The rule alone, planned: default and widened `severities`, exclusions or not |
 | `tests/test_rotation.py` | The parameter `[old]` → `[old, new]` → `[new]` without a failed AssumeRole |
-| `tests/test_upgrade.py` | 1.5.0 from the registry, with its rules' shapes, then this checkout: no rule's bytes move |
-| `tests/test_validation.py` | Inputs, each accept rule's shape, the settings and their bytes, ExternalIds, at plan |
+| `tests/test_upgrade.py` | 1.6.0 from the registry, with its rules' shapes, then this checkout: no rule's bytes move |
+| `tests/test_validation.py` | Inputs, one source per value, rules' shapes, settings and their bytes, ExternalIds, at plan |
 
 The forwarding tests judge every pattern with EventBridge's `TestEventPattern`, never the JSON alone, for GuardDuty,
 Inspector, CSPM (`Security Hub`) and exposure (`Security Hub Exposure Detection`) findings: `finding_event` sets the
@@ -221,7 +259,11 @@ validation root with `-target` on the rule, which depends on neither parameter, 
 The connector tests install the tidy way, `connector_applied` in `conftest.py`: apply Part 1's parameters with
 `-target`, fill them, apply everything, with a stand-in for LoopProof's registration API on 127.0.0.1
 (`RegistrationServer`, which counts the calls and answers as told). Every install registers, so every connector test
-runs the stand-in. `test_bootstrap.py` alone takes the first apply without `-target`.
+runs the stand-in. `test_bootstrap.py` takes the first apply without `-target`, and so does
+`test_first_apply_sources.py`, which stops there.
+
+The tests of the install from variables use a root of their own, `test_data/variables`, with no Part 1. They set the two
+values as a runner does, as `TF_VAR_` environment variables (`credentials_env`), never in `terraform.tfvars.json`.
 
 Tests that change a deployment after its fixture applied it can't share a file with parametrized tests: pytest runs
 the parametrized cases grouped by index, after the later tests of the file. Put such a sequence in one test, in a file
@@ -237,8 +279,9 @@ the forwarder role's trust policy as known after apply, since the policy names t
 apply leaves it as it was. A change that adds or changes a resource updates `ADDED`, `UPDATED` or `ROLE_UPDATED`, and
 moves `UPGRADE_FROM_VERSION` to the latest release. Don't name it `*MODULE_VERSION`: bumpversion would rewrite it.
 
-`test_rotation.py` takes about 20 minutes on purpose. After a trust policy change, STS refuses a newly added
-ExternalId now and then for a few minutes (a value listed before and after is never refused), so each step waits
+`test_rotation.py` takes about 20 minutes on purpose, and covers STS for both ways: the trust policy is built from the
+same local, so `test_variables_change.py` checks the policy alone. After a trust policy change, STS refuses a newly
+added ExternalId now and then for a few minutes (a value listed before and after is never refused), so each step waits
 until its change has held for `SETTLE_SECONDS` without a refusal. Don't shorten it to the first success.
 
 Tests write `terraform.tf` and `terraform.tfvars.json` into the `test_data` roots; both are gitignored. The connector
