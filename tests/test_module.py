@@ -665,8 +665,9 @@ def test_connector_queries_aggregator(connector, boto3_session, aws_region):
 
 def test_connector_guardduty_policy(connector, iam_client):
     """
-    The connector role's policy guardduty-findings allows ListDetectors and GetFindings, each on "*" and with
-    no condition, since neither action takes a resource type or a condition key, and nothing else.
+    The connector role's policy guardduty-findings allows ListDetectors and GetFindings, and nothing else, each
+    on "*", since AWS lists no resource type for either, and with no condition: no service-specific key applies,
+    and the grant covers every Region on purpose, so no aws:RequestedRegion either.
     """
     statements = policy_statements(
         iam_client.get_role_policy(
@@ -691,29 +692,49 @@ def test_connector_reads_guardduty_findings(connector, boto3_session, aws_region
     As the connector role, LoopProof lists the account's GuardDuty detector in the Region, and reads findings
     with its ID: a made-up finding ID returns no finding, and no refusal. It can't list the findings, count
     them or read the detector. The test only reads: the account's detector is its organization's, and a
-    sample finding would travel to Security Hub. Messages never show a detector's ID.
+    sample finding would travel to Security Hub. Both reads are awaited together, until IAM applies the
+    policy to each. A failure shows GuardDuty's error code, never its message, which can name the detector's
+    ARN: messages never show a detector's ID.
     """
     outputs = connector["outputs"]
     probe = ConnectorProbe(boto3_session, aws_region, outputs["role_arn"])
+    clients: List[Any] = []
     listed: List[List[str]] = []
+    found: List[int] = []
 
-    def list_detectors() -> bool:
+    def reads_findings() -> bool:
         try:
             guardduty = probe.session(
                 outputs["probe_role_arn"], connector["external_id"]
             ).client("guardduty")
-            listed.append(guardduty.list_detectors()["DetectorIds"])
+            detector_ids = guardduty.list_detectors()["DetectorIds"]
+            if detector_ids:
+                # A finding ID of 32 hex digits that names no finding: GuardDuty answers with none, where
+                # a refusal would raise.
+                found.append(
+                    len(
+                        guardduty.get_findings(
+                            DetectorId=detector_ids[0],
+                            FindingIds=[secrets.token_hex(16)],
+                        )["Findings"]
+                    )
+                )
         except ClientError as err:
+            code = err.response["Error"]["Code"]
             # STS answers AccessDenied, GuardDuty AccessDeniedException, until IAM has the change.
-            if err.response["Error"]["Code"] in (
-                "AccessDenied",
-                "AccessDeniedException",
-            ):
+            if code in ("AccessDenied", "AccessDeniedException"):
                 return False
-            raise
+            raise AssertionError(
+                f"reading GuardDuty as the connector role failed: {code}"
+            ) from None
+        clients.append(guardduty)
+        listed.append(detector_ids)
         return True
 
-    wait_for(list_detectors, "the connector role can list GuardDuty's detectors")
+    wait_for(
+        reads_findings,
+        "the connector role can list GuardDuty's detectors and read findings",
+    )
     detector_ids = listed[-1]
     assert (
         len(detector_ids) > 0
@@ -725,20 +746,10 @@ def test_connector_reads_guardduty_findings(connector, boto3_session, aws_region
     assert (
         same_detectors
     ), "ListDetectors as the connector role returned other detectors"
+    assert found[-1] == 0
 
-    guardduty = probe.session(
-        outputs["probe_role_arn"], connector["external_id"]
-    ).client("guardduty")
+    guardduty = clients[-1]
     detector_id = detector_ids[0]
-    # A finding ID of 32 hex digits that names no finding: GuardDuty answers with none, where a refusal
-    # would raise.
-    found = len(
-        guardduty.get_findings(
-            DetectorId=detector_id, FindingIds=[secrets.token_hex(16)]
-        )["Findings"]
-    )
-    assert found == 0
-
     # Reads only: a write, such as ArchiveFindings or CreateSampleFindings, would change the account's
     # GuardDuty if the policy allowed it. test_connector_permissions_simulated checks those.
     refused: List[Callable[[], Any]] = [
