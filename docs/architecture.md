@@ -120,9 +120,7 @@ back for them.
 Security Hub's copy of a GuardDuty finding can leave out the containers GuardDuty lists under a Kubernetes workload or
 an ECS task (observed on 2026-12-16), so a ticket made from it can't name the container or its image. GuardDuty's own
 copy of the finding has them. With the connector role, LoopProof can read that copy by the finding's ID, which Security
-Hub's copy carries in `finding_info.uid_alt`, with the finding's ARN in `finding_info.uid`. LoopProof doesn't call
-either action yet: the connector grants them first, so that a tenant doesn't need to upgrade it again when LoopProof
-starts to read.
+Hub's copy carries in `finding_info.uid_alt`, with the finding's ARN in `finding_info.uid` (observed on 2026-12-16).
 
 **Policy `guardduty-findings`**, always there:
 
@@ -133,20 +131,32 @@ starts to read.
 
 `GetFindings` takes a detector ID and up to 50 finding IDs, and returns those findings from the Region it is called in
 ([GetFindings](https://docs.aws.amazon.com/guardduty/latest/APIReference/API_GetFindings.html)). The detector ID isn't
-always the one in the finding's ARN. In an organization the connector is in the administrator account, and a member's
-finding names the member's detector, which GuardDuty refuses to the administrator account: "The request is rejected
-because the input detectorId is not owned by the current account." With the administrator account's own detector,
-which `ListDetectors` returns, the same call returns the member's finding (observed on 2026-12-16).
+always the one in the finding's ARN. GuardDuty's administrator account reads its members' findings
+([GuardDuty accounts](https://docs.aws.amazon.com/guardduty/latest/ug/administrator_member_relationships.html)),
+but a member's finding names the member's detector, which GuardDuty refuses to the administrator account: "The request
+is rejected because the input detectorId is not owned by the current account." With the administrator account's own
+detector, which `ListDetectors` returns
+([ListDetectors](https://docs.aws.amazon.com/guardduty/latest/APIReference/API_ListDetectors.html)), the same call
+returns the member's finding (observed on 2026-12-16).
 
-Every Region: Security Hub's home Region collects the findings of the linked Regions, and a GuardDuty finding stays in
-its own Region. Neither action takes a resource type or a condition key
+In an organization the connector is in Security Hub's delegated administrator account (see
+[Getting started](getting-started.md)), which may or may not be GuardDuty's administrator account. Where it is, the
+role reads the members' findings with that account's detector. Where GuardDuty's administrator is another account, the
+connector's account is a GuardDuty member or stands alone, and the role can't read the members' findings: only its
+own account's.
+
+AWS lists no resource type and no service-specific condition key for either action
 ([Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_guardduty.html)),
-so the grant is `"Resource": "*"`: there is no ARN to hold it to a Region, a detector or an account.
+so the grant is `"Resource": "*"`, and IAM can't hold it to a detector, to some accounts' findings or to some
+findings. It covers every Region on purpose, with no `aws:RequestedRegion` condition: Security Hub's home Region
+collects the findings of the linked Regions, and GuardDuty is regional
+([GuardDuty concepts](https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_concepts.html)), so a GuardDuty
+finding is read in its own Region.
 
 The grant is wider than that use. `GetFindings` returns the whole finding, not only its containers, for any finding of
-the account's detectors in any Region, and in a GuardDuty administrator account for its members' findings too. The
-role can't list GuardDuty's findings, but Security Hub's copy of each carries its ID. Nothing else of GuardDuty is
-allowed: not its settings, its members, its findings' list, or any write.
+the account's detectors in any Region, and in GuardDuty's administrator account for its members' findings too. The
+role can't list GuardDuty's findings, but Security Hub's copy of a GuardDuty finding carries its ID (observed on
+2026-12-16). Nothing else of GuardDuty is allowed: not its settings, its members, its findings' list, or any write.
 
 ## Forwarding
 

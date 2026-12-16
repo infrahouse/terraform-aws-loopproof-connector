@@ -4,10 +4,10 @@
 
 This release lets the connector role read GuardDuty's own copy of its findings, with `guardduty:ListDetectors` and
 `guardduty:GetFindings`, in a policy of its own. Security Hub's copy of a GuardDuty finding can leave out the
-containers GuardDuty lists under a Kubernetes workload or an ECS task, and GuardDuty's copy has them, for LoopProof to
-name the container and its image on a ticket. See [GuardDuty findings](architecture.md#guardduty-findings) and
-[Security](security.md#permissions). No input or output changes, and LoopProof's generated module call needs no change
-but its version.
+containers GuardDuty lists under a Kubernetes workload or an ECS task, and GuardDuty's copy has them (observed on
+2026-12-16), for LoopProof to name the container and its image on a ticket. See
+[GuardDuty findings](architecture.md#guardduty-findings) and [Security](security.md#permissions). No input or output
+changes, and LoopProof's generated module call needs no change but its version.
 
 ### Steps
 
@@ -19,8 +19,10 @@ Nothing else changes: the role's trust and its other policies, the forwarding ru
 are, and none is replaced. The registration doesn't run again, and the registration token isn't needed.
 
 LoopProof doesn't call the two actions yet. The connector grants them first because it is the part you apply: with
-this release in place, you don't need to upgrade again when LoopProof starts to read. If you stay on 1.5.0, everything
-keeps working, and LoopProof can't name the container of a finding whose Security Hub copy leaves it out.
+this release in place, you don't need to upgrade again when LoopProof starts to read. If you stay on 1.5.0, reading
+Security Hub's findings and setting their status and comment, the tag reads and the forwarding work as they do on
+this release. Once LoopProof starts to read GuardDuty's copy, it can't on 1.5.0, so it can't name the container of a
+GuardDuty finding whose Security Hub copy leaves it out.
 
 ## From 1.4.0
 

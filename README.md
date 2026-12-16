@@ -50,7 +50,7 @@ permissions, a long-lived ExternalId in a tfvars file, and an ARN pasted into a 
   on your account's Config aggregators in the module's Region, such as AWS Control Tower's, which returns any
   configuration they hold, not only tags
 * GuardDuty findings: `guardduty:ListDetectors` and `guardduty:GetFindings` in every Region, for the containers
-  Security Hub's copy of a GuardDuty finding can leave out
+  Security Hub's copy of a GuardDuty finding can leave out (see [GuardDuty findings](#guardduty-findings))
 * Forwarding of new, updated and closed findings, GuardDuty's at every severity and the others' by OCSF severity, to a
   bus in another account and Region
 * Account exclusion: the findings of the accounts in `excluded_accounts` never leave your account, and the list is
@@ -286,7 +286,7 @@ module "loopproof_connector" {
 * A change takes effect on the next apply. Make it as you change the rest of your Terraform, by pull request;
   LoopProof doesn't ask why.
 * IAM can't limit `securityhub:GetFindings` or `guardduty:GetFindings` to some accounts, so the connector role can
-  still read an excluded account's findings through `GetFindingsV2`, and in a GuardDuty administrator account its
+  still read an excluded account's findings through `GetFindingsV2`, and in GuardDuty's administrator account its
   GuardDuty findings. The list is how LoopProof knows to leave them out.
 * EventBridge limits a rule's pattern to 4096 characters, which holds about 250 excluded accounts.
 
@@ -495,18 +495,24 @@ back for them.
 ### GuardDuty findings
 
 Security Hub's copy of a GuardDuty finding can leave out the containers GuardDuty lists under a Kubernetes workload or
-an ECS task, and GuardDuty's own copy has them. The connector role may read that copy, in every Region, and needs no
-input for it:
+an ECS task, and GuardDuty's own copy has them (observed on 2026-12-16). The connector role may read that copy, in
+every Region, and needs no input for it:
 
 * `guardduty:GetFindings` returns findings by detector ID and finding ID: any finding of the account's detectors,
-  whole, and in a GuardDuty administrator account its members' findings too;
+  whole, and in GuardDuty's administrator account its members' findings too;
 * `guardduty:ListDetectors` returns the account's detector IDs in the Region, and nothing else. `GetFindings` needs
-  one: in an organization, a member's finding names the member's detector, which GuardDuty refuses to the
-  administrator account, and the administrator account's own detector returns the same finding.
+  one: a member's finding names the member's detector, which GuardDuty refuses to its administrator account, and the
+  administrator account's own detector returns the same finding (observed on 2026-12-16).
 
-Neither action takes a resource type or a condition key, so both are on `"Resource": "*"`. The role may do nothing
-else in GuardDuty: not read its settings, its members or its findings' list, and not write. LoopProof doesn't call
-either action yet; this release grants them so that you don't need to upgrade again when it starts to read. See
+In an organization you install the connector in Security Hub's delegated administrator account. Where that account is
+GuardDuty's administrator account too, the role reads the members' findings; where GuardDuty's administrator is
+another account, the role reads only its own account's findings.
+
+AWS lists no resource type and no service-specific condition key for either action, so both are on
+`"Resource": "*"`, and IAM can't hold them to a detector or to some findings. The grant covers every Region on
+purpose, with no `aws:RequestedRegion` condition: GuardDuty is regional, and Security Hub's home Region collects the
+other Regions' findings. The role may do nothing else in GuardDuty: not read its settings, its members or its
+findings' list, and not write. See
 [Security](https://infrahouse.github.io/terraform-aws-loopproof-connector/security/#permissions).
 
 ### Events are refused until LoopProof proves the account
@@ -520,8 +526,10 @@ your findings' history through the connector role. You don't need to debug those
 
 Change the module's version and apply. The plan adds the connector role's policy `guardduty-findings`, its read of
 GuardDuty's findings, and changes the role's description, which names them, and its `module_version` tag, in place; it
-replaces nothing, and the role doesn't register again. Staying on 1.5.0 keeps everything working, but LoopProof can't
-name the container of a finding whose Security Hub copy leaves it out. See
+replaces nothing, and the role doesn't register again. LoopProof doesn't read GuardDuty's copy yet. On 1.5.0, reading
+Security Hub's findings and setting their status and comment, the tag reads and the forwarding work as they do on
+this release; once LoopProof starts to read GuardDuty's copy, it can't on 1.5.0, so it can't name the container of a
+GuardDuty finding whose Security Hub copy leaves it out. See
 [Upgrading](https://infrahouse.github.io/terraform-aws-loopproof-connector/upgrading/).
 
 ### Upgrading from 1.4.0
