@@ -212,15 +212,19 @@ resource "aws_iam_role_policy" "connector_config_aggregator" {
 }
 
 # GuardDuty's own copy of a finding (IH-239). Security Hub's copy of a GuardDuty finding can leave out the
-# containers GuardDuty lists under a Kubernetes workload or an ECS task; GuardDuty's copy has them. LoopProof
-# reads it with GetFindings, by detector ID and finding ID, in the finding's Region. It takes ListDetectors too,
-# because the detector in a finding's ARN isn't always the caller's: in an organization, a tenant installs the
-# connector in the administrator account, and GuardDuty refuses that account a member's detector ID, but returns
-# the member's finding with the administrator's own detector, which ListDetectors returns (read on 2026-12-16).
-# Every Region: Security Hub's home Region collects the linked Regions' findings, and a GuardDuty finding stays
-# in its own Region. Neither action takes a resource type or a condition key, so there is no ARN to scope them
-# to: both are on "*". Nothing else of GuardDuty: no list of findings, no detector's or member's settings, and
-# no write.
+# containers GuardDuty lists under a Kubernetes workload or an ECS task, and GuardDuty's copy has them (observed
+# on 2026-12-16). The role may read that copy with GetFindings, by detector ID and finding ID, in the finding's
+# Region, for LoopProof to name the container. It takes ListDetectors too, because the detector in a finding's ARN
+# isn't always the caller's: GuardDuty refuses its administrator account a member's detector ID, but returns the
+# member's finding with the administrator account's own detector, which ListDetectors returns (observed on
+# 2026-12-16). In an organization the connector is in Security Hub's delegated administrator account: where that
+# account is GuardDuty's administrator account too, the role reads the members' findings, and elsewhere only its
+# own.
+# AWS lists no resource type and no service-specific condition key for either action, so both are on "*", and IAM
+# can't hold them to a detector or to some findings. Every Region on purpose, with no aws:RequestedRegion
+# condition: Security Hub's home Region collects the linked Regions' findings, and GuardDuty is regional, so a
+# finding is read in its own Region. Nothing else of GuardDuty: no list of findings, no detector's or member's
+# settings, and no write.
 # https://docs.aws.amazon.com/service-authorization/latest/reference/list_guardduty.html
 # https://servicereference.us-east-1.amazonaws.com/v1/guardduty/guardduty.json
 data "aws_iam_policy_document" "connector_guardduty_findings" {
