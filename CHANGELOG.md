@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.0] - 2026-12-16
+
+### Documentation
+
+- What the connector role may read of GuardDuty, and the upgrade from 1.5.0 (IH-239)
+- The connector role's GuardDuty reads, their contract and their tests (IH-239)
+- Which account reads members' findings, every Region on purpose, and what was observed (IH-239)
+- The GuardDuty policy's comment names each account and why every Region (IH-239)
+- The GuardDuty reads' accounts, Regions and observations (IH-239)
+
+### Features
+
+- The connector role may read GuardDuty's findings (IH-239)
+
+### Testing
+
+- The connector role may list GuardDuty's detectors and read its findings (IH-239)
+- From 1.5.0, the GuardDuty policy added and the role's description changed (IH-239)
+- Await GetFindings with ListDetectors, and show only its error code (IH-239)
+
 ## [1.5.0] - 2026-11-12
 
 ### Documentation
