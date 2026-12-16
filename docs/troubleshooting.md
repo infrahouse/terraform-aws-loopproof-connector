@@ -98,13 +98,27 @@ The registration runs on the apply that creates the role, when the role is repla
 * **Before LoopProof has proven your account,** paste the role ARN and the Region into LoopProof's onboarding, which
   registers the role without a token, as in
   [A machine that can't reach LoopProof](getting-started.md#a-machine-that-cant-reach-loopproof). The registration
-  stays tainted until an apply runs from a machine that reaches LoopProof.
+  stays tainted, and don't clear it yet: until the proof, the registration or the paste is what tells LoopProof your
+  role.
 * **Once LoopProof has proven your account,** there is no way to register from that machine: LoopProof takes no
-  paste, and a registration token works only in a call that reaches LoopProof. Run one apply from a machine that
-  reaches LoopProof, with a registration token in the parameter or the variable: the one the connector registered with,
-  if no newer one has replaced it, or a new one an admin of your tenant mints on LoopProof's Settings page. Until then,
-  LoopProof keeps using the role, since a replaced role keeps its ARN, but every apply from the other machine fails at
-  the registration.
+  paste, and a registration token works only in a call that reaches LoopProof. But LoopProof needs no registration any
+  more. The role's name is fixed, `loopproof-<environment>-connector`, so a replaced role keeps its ARN, LoopProof keeps
+  using it, and a registration could only repeat what LoopProof has. So stop the failing applies from that machine:
+
+    ```bash
+    terraform untaint 'module.<name>.terraform_data.registration'
+    ```
+
+  Later applies then make no call, until the role is replaced again or you run `terraform apply -replace` on the
+  registration. Untainting registers nothing, and nothing at LoopProof needs to change. To register all the same, run
+  one apply from a machine that reaches LoopProof, with a registration token in the parameter or the variable: the one
+  the connector registered with, if no newer one has replaced it, or a new one an admin of your tenant mints on
+  LoopProof's Settings page.
+
+**To tell whether LoopProof has proven your account,** open LoopProof's onboarding page. Once it has, the page says
+"Account 111122223333 is proven, and the tenant is set up.", with the ID of your account: check that it is the account
+this connector is in. If the page says anything else, such as that LoopProof is proving the account, don't untaint: an
+untainted registration that LoopProof never received leaves nothing to say so in Terraform.
 
 ## The apply fails with "registers the connector role with curl, which isn't on PATH"
 

@@ -237,7 +237,7 @@ covers the writes.
 | `tests/test_variables.py` | An install from `TF_VAR_` variables: saved plan, one call, AssumeRole, no decryption, leaks |
 | `tests/test_variables_change.py` | From variables: two ExternalIds, then one; a replaced role; a refused token |
 | `tests/test_registration_refused.py` | A 401 on the first registration, its message, the tainted retry |
-| `tests/test_registration.py` | No later call; `-replace`; a replaced role; retries; 4xx; no `curl` |
+| `tests/test_registration.py` | No later call; `-replace`; a replaced role; retries; 4xx; `untaint`; no `curl` |
 | `tests/test_register_script.py` | `files/register.sh` with a stand-in `curl`: token on stdin only (no AWS) |
 | `tests/test_module.py` | Install, outputs, leaks, trust, permissions, tags, GuardDuty, forwarding, `[]`, no rule |
 | `tests/test_excluded_accounts.py` | Two accounts excluded: pattern, matching, parameter, plan, reordering |

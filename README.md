@@ -335,13 +335,22 @@ The registration needs HTTPS from the machine that runs Terraform to `registrati
 creates everything else, then fails at the registration with `curl`'s error, the role's ARN and the Region. Before
 LoopProof has proven your account, paste those into LoopProof's onboarding, which registers the role without a
 token. The registration stays tainted, so each later apply tries again and fails the same way, until one runs from a
-machine that can reach LoopProof.
+machine that can reach LoopProof, or until LoopProof has proven your account and you clear the taint, as below.
 
 Once LoopProof has proven your account, it takes no paste: the registration needs a registration token and a machine
 that reaches LoopProof. Replacing the role, or `terraform apply -replace` on the registration, from a machine that
-can't reach LoopProof, fails at the registration, and so does every later apply from it, until one runs from a
-machine that can. LoopProof keeps using the role meanwhile, since a replaced role keeps its ARN. See
-[Troubleshooting](https://infrahouse.github.io/terraform-aws-loopproof-connector/troubleshooting/).
+can't reach LoopProof, fails at the registration, and so does every later apply from it. There is no way to register
+from that machine, but LoopProof needs no registration any more: a replaced role keeps its ARN, and LoopProof keeps
+using it. Stop the failing applies from that machine, and change nothing at LoopProof:
+
+```bash
+terraform untaint 'module.<name>.terraform_data.registration'
+```
+
+Do it only once LoopProof's onboarding page says "Account 111122223333 is proven, and the tenant is set up.", with your
+account's ID. Untainting registers nothing, and before the proof the registration, or the paste, is what tells LoopProof
+your role. See
+[Troubleshooting](https://infrahouse.github.io/terraform-aws-loopproof-connector/troubleshooting/#the-registration-fails-on-every-apply-from-a-machine-that-cant-reach-loopproof).
 
 ### Excluding accounts
 

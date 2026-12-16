@@ -179,6 +179,31 @@ def test_4xx_not_retried(connector):
         assert connector["token"] not in message
 
 
+def test_untaint_stops_the_retries(connector):
+    """
+    A role replaced from a machine that can't reach LoopProof leaves its registration tainted, so each apply tries
+    again. terraform untaint from that machine stops that: the next plan is empty, and the next apply makes no call.
+    It registers nothing, which is why the docs offer it only once LoopProof has proven the account.
+    """
+    server: RegistrationServer = connector["server"]
+    server.answer(RegistrationServer.DROP)
+    result = apply(f"-replace={ROLE_ADDRESS}")
+    assert result.returncode != 0
+    assert "LoopProof's registration API" in printed(result)
+    result = terraform(CONNECTOR_ROOT, "plan", "-input=false")
+    assert "is tainted, so must be replaced" in printed(result)
+    calls = len(server.requests)
+
+    result = terraform(CONNECTOR_ROOT, "untaint", REGISTRATION_ADDRESS)
+    assert result.returncode == 0, printed(result)
+    result = terraform(CONNECTOR_ROOT, "plan", "-input=false", "-detailed-exitcode")
+    assert result.returncode == 0, printed(result)
+    result = apply()
+    assert result.returncode == 0, printed(result)
+    assert "Resources: 0 added, 0 changed, 0 destroyed." in result.stdout
+    assert len(server.requests) == calls
+
+
 def test_no_curl(connector, tmp_path):
     """
     Without curl on PATH, the registration fails with a plain message and calls nothing. Before

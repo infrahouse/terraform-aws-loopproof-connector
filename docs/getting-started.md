@@ -187,9 +187,10 @@ The registration needs HTTPS from the machine that runs Terraform to `registrati
 creates the connector creates everything else, then fails at the registration with `curl`'s error, the role's ARN and
 the Region. Paste those into LoopProof's onboarding: before LoopProof has proven your account, that registers the role
 without a token. The registration stays tainted, so each later apply tries again and fails the same way, until one runs
-from a machine that can reach LoopProof.
+from a machine that can reach LoopProof, or until LoopProof has proven your account and you clear the taint.
 
 Once LoopProof has proven your account, it takes no paste: the registration needs a registration token and a machine
-that reaches LoopProof. Replace the role, or run `terraform apply -replace` on the registration, from such a machine.
-See
+that reaches LoopProof. But LoopProof needs no registration any more, and
+`terraform untaint 'module.<name>.terraform_data.registration'` stops the failing applies from the machine that can't
+reach it. It registers nothing, so it is safe only after the proof. How to tell, and more, is in
 [Troubleshooting](troubleshooting.md#the-registration-fails-on-every-apply-from-a-machine-that-cant-reach-loopproof).
