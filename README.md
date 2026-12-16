@@ -261,10 +261,10 @@ saved plan file (`terraform plan -out`) too, which also holds the value of a var
 `loopproof_external_ids` isn't. And anyone in your account allowed `iam:GetRole` can read them in the role. That is
 unavoidable, and inside your account; protect saved plans, such as CI artifacts, as you protect the state.
 
-Terraform's own log, which `TF_LOG` turns on, holds the ExternalIds too, in the role's trust policy: when the role is
-created, at every level but `ERROR`. At `DEBUG`, the AWS provider also logs the responses of its AWS calls but an
-ephemeral read's, so the log of a root with Part 1 holds both values: refreshing the parameters reads them decrypted.
-Without Part 1, no log holds the token. Treat such a log as a secret.
+Terraform's own log, which `TF_LOG` turns on, holds the ExternalIds too, in the role's trust policy: at every level but
+`ERROR`, when the role is created or its trust policy changes. At `DEBUG`, the AWS provider also logs the responses of
+its AWS calls but an ephemeral read's, so the log of a root with Part 1 holds both values: refreshing the parameters
+reads them decrypted. Without Part 1, no log holds the token. Treat such a log as a secret.
 
 `terraform destroy` deletes Part 1's parameters with their values, which is right for an uninstall; know it before you
 destroy the root for another reason.
