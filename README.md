@@ -671,7 +671,8 @@ Full documentation is at [infrahouse.github.io/terraform-aws-loopproof-connector
 
 ## Requirements
 
-* Terraform `>= 1.10` for the module, and `>= 1.11` for Part 1's write-only placeholder
+* Terraform `>= 1.11` with the two values in SSM parameters, for Part 1's write-only placeholder, or `>= 1.10.5`
+  [without SSM](#without-ssm-both-values-from-variables). The module itself takes `>= 1.10`
 * AWS provider `>= 6.0`
 * `curl` 7.76.0 or later, on Linux or macOS, with HTTPS access to LoopProof's API from the machine that runs
   Terraform
