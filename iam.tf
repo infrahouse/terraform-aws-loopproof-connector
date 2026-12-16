@@ -1,6 +1,7 @@
 # The connector role: LoopProof's control plane assumes it to read findings and update their
-# status and comment, and to read the tags of the resources the findings relate to, from ECR and from
-# AWS Config aggregators, whose queries return any configuration an aggregator holds, not only tags.
+# status and comment, to read the tags of the resources the findings relate to, from ECR and from
+# AWS Config aggregators, whose queries return any configuration an aggregator holds, not only tags,
+# and to read GuardDuty's own copy of its findings.
 
 data "aws_iam_policy_document" "connector_trust" {
   statement {
@@ -86,7 +87,8 @@ resource "aws_iam_role" "connector" {
   name = local.connector_role_name
   description = join(" ", [
     "Lets LoopProof ${var.environment} read Security Hub findings and set their status and comment,",
-    "read ECR repositories' tags, and query AWS Config aggregators, which return any configuration they hold.",
+    "read GuardDuty findings, read ECR repositories' tags, and query AWS Config aggregators,",
+    "which return any configuration they hold.",
   ])
   # The trust policy holds the ExternalIds. Terraform doesn't carry the parameter value's sensitivity into
   # the policy document's JSON, so mark it here to keep the ExternalIds out of plan output.
@@ -207,6 +209,38 @@ resource "aws_iam_role_policy" "connector_config_aggregator" {
   name   = "config-aggregator-query"
   role   = aws_iam_role.connector.id
   policy = data.aws_iam_policy_document.connector_config_aggregator.json
+}
+
+# GuardDuty's own copy of a finding (IH-239). Security Hub's copy of a GuardDuty finding can leave out the
+# containers GuardDuty lists under a Kubernetes workload or an ECS task; GuardDuty's copy has them. LoopProof
+# reads it with GetFindings, by detector ID and finding ID, in the finding's Region. It takes ListDetectors too,
+# because the detector in a finding's ARN isn't always the caller's: in an organization, a tenant installs the
+# connector in the administrator account, and GuardDuty refuses that account a member's detector ID, but returns
+# the member's finding with the administrator's own detector, which ListDetectors returns (read on 2026-12-16).
+# Every Region: Security Hub's home Region collects the linked Regions' findings, and a GuardDuty finding stays
+# in its own Region. Neither action takes a resource type or a condition key, so there is no ARN to scope them
+# to: both are on "*". Nothing else of GuardDuty: no list of findings, no detector's or member's settings, and
+# no write.
+# https://docs.aws.amazon.com/service-authorization/latest/reference/list_guardduty.html
+# https://servicereference.us-east-1.amazonaws.com/v1/guardduty/guardduty.json
+data "aws_iam_policy_document" "connector_guardduty_findings" {
+  statement {
+    sid       = "ListGuardDutyDetectors"
+    actions   = ["guardduty:ListDetectors"]
+    resources = ["*"]
+  }
+
+  statement {
+    sid       = "ReadGuardDutyFindings"
+    actions   = ["guardduty:GetFindings"]
+    resources = ["*"]
+  }
+}
+
+resource "aws_iam_role_policy" "connector_guardduty_findings" {
+  name   = "guardduty-findings"
+  role   = aws_iam_role.connector.id
+  policy = data.aws_iam_policy_document.connector_guardduty_findings.json
 }
 
 # The forwarder role: EventBridge assumes it to put the matching findings on the control-plane bus.
