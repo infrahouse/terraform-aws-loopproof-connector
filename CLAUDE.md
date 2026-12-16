@@ -32,12 +32,16 @@ It creates:
     is none: no input and no lookup (Aleks, 2026-10-27, over an opt-in exact-ARN lookup through Cloud Control);
   - `guardduty:ListDetectors` and `guardduty:GetFindings` on `*` (`guardduty-findings`), and nothing else of
     GuardDuty. Security Hub's copy of a GuardDuty finding can leave out the containers GuardDuty lists under a
-    Kubernetes workload or an ECS task, and GuardDuty's own copy has them; LoopProof reads it by the finding's ID,
-    `finding_info.uid_alt` in Security Hub's copy, in the finding's Region. In an organization GuardDuty refuses the
-    administrator account a member's detector ID, the one in the finding's ARN, and returns the member's finding
-    with the administrator's own, which `ListDetectors` returns (read on 2026-12-16; the two actions, Aleks,
-    2026-12-16). Neither action takes a resource type or a condition key, so the grant reaches every finding of the
-    account's detectors, in every Region, and in a GuardDuty administrator account its members' findings too;
+    Kubernetes workload or an ECS task, GuardDuty's own copy has them, and Security Hub's copy carries the finding's
+    ID in `finding_info.uid_alt` (observed on 2026-12-16). The role may read GuardDuty's copy by that ID, in the
+    finding's Region, for LoopProof to name the container. GuardDuty refuses its administrator account a member's
+    detector ID, the one in the finding's ARN, and returns the member's finding with the administrator account's
+    own, which `ListDetectors` returns (observed on 2026-12-16; the two actions, Aleks, 2026-12-16). In an
+    organization the connector is in Security Hub's delegated administrator account: where that account is
+    GuardDuty's administrator account too, the role reads the members' findings, and elsewhere only its own. AWS
+    lists no resource type and no service-specific condition key for either action, so the grant reaches every
+    finding of the account's detectors, and in GuardDuty's administrator account its members' findings too; it
+    covers every Region on purpose, with no `aws:RequestedRegion` condition;
 - `loopproof-<environment>-findings`: an EventBridge rule for "Findings Imported V2" events whose finding has an
   OCSF `severity_id` among `severities`, or (`$or`) is GuardDuty's (`metadata.product.name`), at any severity
   (`local.every_severity_products`; IH-65, Aleks, 2026-10-27), and, when `excluded_accounts` isn't empty, beside the
@@ -187,8 +191,9 @@ aggregator `loopproof-pytest-aggregator`, over the test account and Region, a st
 Tower's, the tests would take it over and then delete it. GuardDuty's detector isn't a stand-in: the test account has
 one in `us-west-2`, which its organization manages, and `test_module.py` lists it as the connector role and reads a
 made-up finding ID with it. Create no detector and no sample finding: GuardDuty allows one detector per account and
-Region, and a sample finding travels to Security Hub and on to LoopProof's staging. Probe no GuardDuty write live;
-the simulator covers the writes.
+Region ([CreateDetector](https://docs.aws.amazon.com/guardduty/latest/APIReference/API_CreateDetector.html)), and a
+sample finding travels to Security Hub and on to LoopProof's staging. Probe no GuardDuty write live; the simulator
+covers the writes.
 
 | File | Covers |
 |------|--------|
