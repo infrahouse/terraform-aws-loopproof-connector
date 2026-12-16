@@ -1,7 +1,19 @@
 # Configuration
 
-LoopProof's onboarding fills in every input. The ExternalIds and the registration token aren't inputs: the module
-reads them from two SSM parameters, whose ARNs are.
+LoopProof's onboarding fills in every input. The ExternalIds and the registration token each have two: the ARN of the
+SSM parameter that holds the value, which onboarding fills in, or the value itself, from a variable your runner sets,
+where your Terraform may not decrypt SSM parameters.
+
+| Both values from | Set | Leave unset |
+|------------------|-----|-------------|
+| SSM parameters | `external_ids_parameter_arn`, `registration_token_parameter_arn` | `external_ids`, `registration_token` |
+| Variables | `external_ids`, `registration_token` | `external_ids_parameter_arn`, `registration_token_parameter_arn` |
+
+Any other combination fails the plan with a message that names the inputs and shows no value: a value from neither of
+its inputs or from both, or one value from a parameter and the other from a variable. One case waits for the apply: on a
+new root's first apply, Terraform doesn't know the ARNs of Part 1's parameters until it creates them, so the plan can't
+tell that a value is set from a variable too. The apply then stops with the same message, before it creates the
+connector role or registers anything.
 
 ## Inputs
 
@@ -31,12 +43,35 @@ fails the run with a message that names the parameter and never shows the value:
 The validation message for a value that isn't an SSM parameter ARN doesn't repeat it; Terraform shows the value it
 was given beside the message, as for any input that isn't sensitive.
 
+### `external_ids`
+
+Default `null`. The ExternalIds themselves, in place of `external_ids_parameter_arn`: a list of one, or of two during a
+[rotation](security.md#rotating-the-externalid). Pass a sensitive variable of your root, whose value your runner sets
+from its own secrets as a `TF_VAR_` environment variable, and never a value written in code or a tfvars file; see
+[Without SSM](getting-started.md#without-ssm).
+
+The module checks the list at plan, as it checks the parameter's: one or two ExternalIds, each 43 characters of `A-Z`,
+`a-z`, `0-9`, `_` and `-`, none twice. The message names the input and never shows a value. The input is sensitive, so
+no plan shows it; the state and a saved plan hold it, as they hold the parameter's (see
+[Security](security.md#the-externalid)).
+
 ### `registration_token_parameter_arn`
 
 The ARN of the SSM SecureString parameter that holds the registration token (`lprt_…`) from LoopProof's onboarding.
 The module reads it as an ephemeral value, so the token is in neither the plan nor the state, and uses it for the one
 [registration](#registration). The registration fails, naming the parameter, if it holds the placeholder `unset` or
 something that doesn't look like a token. Validated as an SSM parameter ARN like `external_ids_parameter_arn`.
+
+### `registration_token`
+
+Default `null`. The registration token itself, in place of `registration_token_parameter_arn`. Pass a sensitive and
+ephemeral variable of your root, whose value your runner sets as it sets the one for `external_ids`, for the plan and
+again for the apply. The input is ephemeral, so the token is in neither the plan nor the state, as when the module reads
+it from its parameter, and the module uses it for the same one [registration](#registration): a token that stays set
+registers nothing again. Keep it set: a plan without it fails, and a replaced role registers again with it.
+
+The module checks at plan that it starts with `lprt_` and holds no spaces or line breaks, and its message never shows
+it.
 
 ### `event_bus_arn`
 
@@ -238,14 +273,14 @@ The module reports the role's ARN and the AWS provider's Region to `registration
 runs `files/register.sh` with `/bin/sh`, which POSTs `{"role_arn": "...", "region": "..."}` with `curl`. LoopProof
 reads your Security Hub findings in that Region; an IAM role ARN names no Region, so the call carries it.
 
-* The token reaches the script through the provisioner's environment, from the ephemeral read, and `curl` through
-  its standard input; it is on no command line, in the plan or in the state.
+* The token reaches the script through the provisioner's environment, from the ephemeral read or the ephemeral
+  `registration_token`, and `curl` through its standard input; it is on no command line, in the plan or in the state.
 * `curl -sS --fail-with-body --max-time 30`. The script checks `command -v curl` first, and `curl --version` for
   7.76.0 or later, which added `--fail-with-body`, and fails with a plain message if either is wrong.
 * A 2xx answer registers. A 4xx fails at once; connection errors, timeouts and 5xx answers are tried again, four
   attempts in all, two, four and eight seconds apart.
-* Later plans and applies make no call. The call runs again when the role is replaced, and with
-  `terraform apply -replace=module.<name>.terraform_data.registration`.
+* Later plans and applies make no call, also while `registration_token` stays set. The call runs again when the role is
+  replaced, and with `terraform apply -replace=module.<name>.terraform_data.registration`.
 * A failed call fails the apply and leaves the resource tainted, so the next plain apply calls again.
 
 While the script runs, Terraform shows its output as `(output suppressed due to ephemeral value in config)`, because
@@ -269,6 +304,9 @@ Region: us-east-1
 Once LoopProof has proven your account, it takes no paste: the registration needs a registration token
 and a machine that reaches LoopProof.
 ```
+
+With the token from a variable, the error says to set the variable behind the connector's `registration_token` input to
+the new token, in your runner's secrets, instead of naming a parameter.
 
 The script can't tell whether LoopProof has proven your account, so it names both cases. Every failure ends with the
 paste and its condition; a failure that may need a new token (a 4xx, the placeholder, or a value that isn't a token)

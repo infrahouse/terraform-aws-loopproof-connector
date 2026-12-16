@@ -69,13 +69,21 @@ at the severities in `severities`, but never an excluded account's (see [Forward
 
 Besides what managing IAM roles, EventBridge rules and SSM parameters takes:
 
-* `ssm:GetParameter` on `/loopproof/<environment>/*`. The module reads both parameters, decrypted, on every plan and
-  apply, and Terraform refreshes Part 1's parameters.
-* `kms:Decrypt` on the key, if Part 1 gives the parameters a customer-managed key (`key_id`). With the default
-  `aws/ssm`, whose key policy allows the account's principals to use it through SSM, nothing more is needed.
+* **With the two values in SSM parameters:**
+  * `ssm:GetParameter` on `/loopproof/<environment>/*`. The module reads both parameters, decrypted, on every plan and
+    apply, and Terraform refreshes Part 1's parameters.
+  * `kms:Decrypt` on the key, if Part 1 gives the parameters a customer-managed key (`key_id`). With the default
+    `aws/ssm`, whose key policy allows the account's principals to use it through SSM, nothing more is needed.
+  * To fill the parameters, `ssm:PutParameter`, and with a customer-managed key `kms:Encrypt` and
+    `kms:GenerateDataKey` too.
+* **With the two values from variables,** nothing more. Terraform reads no `SecureString` parameter, so it decrypts
+  nothing and needs no KMS permission.
 
-Filling the parameters takes `ssm:PutParameter`, and with a customer-managed key `kms:Encrypt` and
-`kms:GenerateDataKey` too.
+Either way, managing the module's own parameters takes `ssm:GetParameter` on them, on every plan and apply: your
+excluded accounts, accept rules and settings, at `/loopproof/<environment>/excluded-accounts`, `accept-rules/*` and
+`tenant-settings`. They are `String` parameters, which KMS doesn't encrypt. The AWS provider sets `WithDecryption` on
+each of those reads all the same, where it changes nothing (observed on 2026-12-16): a policy that denies
+`ssm:GetParameter`, or an alert on reads with `WithDecryption` in CloudTrail, meets them too.
 
 ## Excluded accounts
 
@@ -104,25 +112,38 @@ plan shows them, and anyone in your account allowed to read the parameter can re
 
 LoopProof generates the ExternalId and treats it as a credential, and so does the module:
 
-* it isn't an input: the module reads it from the SSM SecureString parameter whose ARN you pass, so it is never in
-  your code or a tfvars file;
+* the module reads it from the SSM SecureString parameter whose ARN you pass. Where your Terraform may not decrypt SSM
+  parameters, the module takes it from a sensitive variable instead, whose value your runner sets at run time from its
+  own secrets. Neither way needs it in your code or a tfvars file;
+* **keep it out of both.** Set the variable as a `TF_VAR_` environment variable, and never write the value in code, a
+  comment or a tfvars file. Terraform can't tell where a variable's value came from, so the module can't refuse one that
+  was committed;
 * Part 1 creates the parameter with a write-only placeholder, so Terraform keeps no copy of what you put in it;
-* the module checks the value before it uses it, and its messages name the parameter, never the value;
-* the plan shows the connector role's trust policy as `(sensitive value)`: Terraform doesn't carry the parameter
-  value's sensitivity into the JSON of a policy document, so the module marks it;
+* the module checks the value before it uses it, and its messages name the parameter or the input, never the value;
+* the plan shows the connector role's trust policy as `(sensitive value)`: Terraform doesn't carry the value's
+  sensitivity into the JSON of a policy document, so the module marks it;
 * no output, tag or description contains it.
 
 These places hold it anyway, by design:
 
 * the role's trust policy, readable by anyone in your account allowed `iam:GetRole`;
-* the Terraform state: the module's read of the parameter and the trust policy. Protect the state as you protect
+* the Terraform state: the trust policy, and the module's read of the parameter. Protect the state as you protect
   other credentials;
-* every saved plan file (`terraform plan -out`), which holds the same as the state. Pipelines often keep plan files
-  as artifacts, protected less than the state: protect them as you protect the state.
+* every saved plan file (`terraform plan -out`), which holds the same as the state, and without SSM the variable's value
+  too. Pipelines often keep plan files as artifacts, protected less than the state: protect them as you protect the
+  state;
+* Terraform's own log, if you turn it on: see [Terraform's log](#terraforms-log).
+
+With Terraform 1.10.0 an error can show it too: that release refuses to apply a saved plan while
+`TF_VAR_loopproof_external_ids` is set, and prints the value (observed on 2026-12-16). Terraform 1.10.5 does neither, so
+without SSM, use 1.10.5 or later.
 
 ## Rotating the ExternalId
 
-1. Put both values in the parameter, `["<old>","<new>"]`, and apply. The old one keeps working throughout.
+You change the ExternalIds in one place: the SSM parameter, or without SSM your runner's secret for
+`TF_VAR_loopproof_external_ids`. Both hold the same JSON list.
+
+1. Put both values there, `["<old>","<new>"]`, and apply. The old one keeps working throughout.
 2. Wait at least 10 minutes, then tell LoopProof to switch; it presents the new one from then on.
 3. Put the new one only, `["<new>"]`, and apply.
 
@@ -141,7 +162,8 @@ half of the access: the caller must also be one of LoopProof's control-plane rol
 The token (`lprt_…`) is valid for 24 hours and only lets LoopProof learn your role's ARN and the Region you applied
 the module in. The ARN is just a hint: LoopProof proves the account by assuming the role. The module:
 
-* reads it with `ephemeral "aws_ssm_parameter"`, so it is in neither the plan nor the state;
+* reads it with `ephemeral "aws_ssm_parameter"`, or takes it from an ephemeral input, so it is in neither the plan nor
+  the state. Declare your root's own variable `ephemeral` too: one that isn't puts the token in every saved plan;
 * hands it to the registration script through the provisioner's environment, never its command, and the script
   hands it to `curl` on standard input, so it is on no command line, where another user of the machine could read
   it in the process list;
@@ -149,11 +171,13 @@ the module in. The ARN is just a hint: LoopProof proves the account by assuming 
   message and what to do;
 * refuses any URL but `https://` (or a loopback address), and URLs with credentials in them.
 
-Keep the token in its parameter after the connector registers, expired or not. The registration runs again when the
-role is replaced, or with `terraform apply -replace`, with the token in the parameter, and LoopProof answers `200` to
-its tenant's token for the role it already has, whatever the token's expiry. A parameter put back to `unset`, or
-holding another value, makes such a registration fail on every apply, until it holds a token from LoopProof again.
-Once spent, the token gives nothing but that repeat: LoopProof refuses it for any other role.
+Keep the token where it is after the connector registers, expired or not: in its parameter, or without SSM in your
+runner's secrets, set as `TF_VAR_loopproof_registration_token`. The registration runs again when the role is replaced,
+or with `terraform apply -replace`, with that token, and LoopProof answers `200` to its tenant's token for the role it
+already has, whatever the token's expiry. A parameter put back to `unset`, or a parameter or a variable holding another
+value, makes such a registration fail on every apply, until it holds a token from LoopProof again. Without SSM, a
+variable that is no longer set, or doesn't look like a token, stops every plan. Between registrations, the module sends
+the token nowhere. Once spent, the token gives nothing but that repeat: LoopProof refuses it for any other role.
 
 A lost token is replaced in LoopProof, and where depends on whether LoopProof has proven your account:
 
@@ -162,23 +186,30 @@ A lost token is replaced in LoopProof, and where depends on whether LoopProof ha
   registers only the role your tenant already has, and changes nothing at LoopProof. Only the tenant's admins can
   mint one, and LoopProof records each mint in the tenant's audit trail.
 
-A new token, from either place, replaces the one before it, which stops working at once, the one in your parameter
-included. The module can't tell which case applies, so its error messages name both.
+A new token, from either place, replaces the one before it, which stops working at once, the one you keep included. The
+module can't tell which case applies, so its error messages name both.
 
-A new token is unused, and LoopProof refuses an unused token once its 24 hours have passed. Register with it as soon
-as it is in the parameter: `terraform apply -replace=module.<name>.terraform_data.registration`, which LoopProof
-answers with `200` and which changes nothing, or a plain `terraform apply` if the registration is tainted. Once it has
-registered, it keeps working for the role until a newer one replaces it.
+A new token is unused, and LoopProof refuses an unused token once its 24 hours have passed. Register with it as soon as
+it is in the parameter, or in your runner's secrets:
+`terraform apply -replace=module.<name>.terraform_data.registration`, which LoopProof answers with `200` and which
+changes nothing, or a plain `terraform apply` if the registration is tainted. Once it has registered, it keeps working
+for the role until a newer one replaces it.
 
-## Debug logs
+## Terraform's log
 
-At `TF_LOG=DEBUG` the AWS provider logs the responses of its AWS calls, but an ephemeral resource's. A debug log of a
-root that holds both parts therefore holds both values: Terraform's refresh of Part 1's parameters reads them
-decrypted, and the module's read of the ExternalIds and the role's trust policy show the ExternalIds. The module's
-read of the token shows nothing. Treat a debug log of this root as a secret, and turn debug logging off when you're
-done with it.
+The log that `TF_LOG` turns on holds the ExternalIds, whichever way you pass them:
+
+* at `WARN` and every more verbose level, when Terraform creates the connector role or changes its trust policy: it logs
+  a warning on the role's plan that quotes the policy (observed on 2026-12-16);
+* at `DEBUG` and `TRACE`, also whenever the AWS provider reads the role or the ExternalIds' parameter: it logs the
+  responses of its AWS calls, but an ephemeral resource's.
+
+The token shows there only with Part 1 in the root: at `DEBUG` and `TRACE`, Terraform's refresh of the token's parameter
+reads it decrypted. The module's own read of the token shows nothing, and nor does a token from a variable. Treat a log
+of this root as a secret, and turn logging off when you're done with it.
 
 ## Uninstalling
 
 `terraform destroy` deletes the connector, and Part 1's parameters with their values. That is right for an
-uninstall; know it before you destroy the root for another reason.
+uninstall; know it before you destroy the root for another reason. Without SSM, it needs both variables set, as a plan
+does; delete the two secrets from your runner after it.
