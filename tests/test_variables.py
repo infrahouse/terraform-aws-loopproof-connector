@@ -7,6 +7,7 @@ so that the steps run in order.
 """
 
 import json
+import subprocess
 import zipfile
 from os import path as osp
 from typing import Any, Dict, Set
@@ -169,7 +170,14 @@ def test_install_from_variables(
         # policy, as the charter accepts, and in the saved plan as the variable's value too.
         assert token not in state_text(VARIABLES_ROOT)
         assert holders_in_state(external_id) == {TRUST_POLICY_ADDRESS, ROLE_ADDRESS}
-        saved_plan = terraform_check(VARIABLES_ROOT, "show", "-json", "tfplan")
+        # Not through terraform_check(), which logs what it prints: the plan's JSON holds the ExternalId.
+        saved_plan = subprocess.run(
+            ["terraform", "show", "-json", "tfplan"],
+            cwd=VARIABLES_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
         assert token not in saved_plan
         with zipfile.ZipFile(osp.join(VARIABLES_ROOT, "tfplan")) as archive:
             for name in archive.namelist():

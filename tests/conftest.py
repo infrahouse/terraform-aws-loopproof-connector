@@ -9,6 +9,7 @@ In the tests the "control plane" is the test account itself: a probe role named
 import json
 import logging
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -259,9 +260,20 @@ def new_external_id() -> str:
     """
     Generate an ExternalId in LoopProof's format: 43 characters of ``[A-Za-z0-9_-]``.
 
+    Not one that the AWS provider's log masks, which the tests that look for the ExternalId in a debug log would
+    miss. It masks any run of exactly 40 base64 characters, as a likely AWS secret key, and where the log holds the
+    trust policy URL-encoded, the ``%22`` before the value adds two characters to its first run. About 2% of random
+    ExternalIds have such a run.
+    https://github.com/hashicorp/aws-sdk-go-base/blob/v2.0.0-beta.76/logging/aws.go
+
     :return: A random ExternalId.
     """
-    return secrets.token_urlsafe(32)
+    while True:
+        external_id = secrets.token_urlsafe(32)
+        if not any(
+            38 <= len(run) <= 40 for run in re.findall("[A-Za-z0-9]+", external_id)
+        ):
+            return external_id
 
 
 def new_registration_token() -> str:
