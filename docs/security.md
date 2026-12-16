@@ -9,8 +9,8 @@ A role of another environment, another account, or any caller without the Extern
 ## Permissions
 
 The role can read findings, set their status and comment, read the list of the accounts you exclude, your accept
-rules and your settings, read your ECR repositories' tags, and query your Config aggregators, which can return any
-configuration they hold, not only tags; nothing else:
+rules and your settings, read your ECR repositories' tags, query your Config aggregators, which can return any
+configuration they hold, not only tags, and list your GuardDuty detectors and read GuardDuty's findings; nothing else:
 
 * `securityhub:GetFindings`, which `GetFindingsV2` requires;
 * `securityhub:BatchUpdateFindings`, which `BatchUpdateFindingsV2` requires, denied when the request sets
@@ -26,12 +26,22 @@ configuration they hold, not only tags; nothing else:
   not their images or settings;
 * `config:SelectAggregateResourceConfig` on the account's AWS Config aggregators in the module's Region, such as AWS
   Control Tower's in the Audit account: a query, and nothing else of AWS Config, not the account's own configuration
-  or the list of its aggregators.
+  or the list of its aggregators;
+* `guardduty:ListDetectors`, in every Region: the IDs of the account's GuardDuty detectors in the Region, and nothing
+  else;
+* `guardduty:GetFindings`, in every Region: any finding of the account's detectors, whole, and in a GuardDuty
+  administrator account its members' findings too. It reads findings by their IDs: the role can't list GuardDuty's
+  findings, but Security Hub's copy of each GuardDuty finding, which the role reads, carries its ID.
+
+Nothing else of GuardDuty is allowed: not its settings, its members, its findings' list, or any write.
 
 There is no `iam:*`, no wildcard action, and no write but a finding's status and comment. The two Security Hub
 actions take `"Resource": "*"`: their resource types are optional, and AWS doesn't document which ARN the V2 APIs are
 authorized against. `securityhub:GetFindings` also authorizes the ASFF `GetFindings` API of Security Hub CSPM; IAM
-can't tell the two apart.
+can't tell the two apart. The two GuardDuty actions take `"Resource": "*"` too: AWS lists no resource type and no
+condition key for either
+([Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_guardduty.html)),
+so IAM can't hold them to a Region, a detector, an account or some findings.
 
 The aggregator query reads more than tags. A query can return any configuration an aggregator holds, of every
 resource it covers, such as a security group's rules or a bucket's policy: for Control Tower's, every resource of the
@@ -39,6 +49,12 @@ organization's enrolled accounts in its governed Regions. IAM can't limit `Selec
 fields, resource types or accounts, and it names an aggregator by an ARN that ends in a generated ID, not its name,
 so the grant covers every aggregator of the account in the module's Region (`config-aggregator/*`): any you made
 yourself too. Where the account has none, it reaches nothing.
+
+The GuardDuty read reaches more than its use. LoopProof needs a GuardDuty finding's containers, which Security Hub's
+copy can leave out (see [GuardDuty findings](architecture.md#guardduty-findings)), but `GetFindings` returns the
+whole finding, of any of the account's detectors, in any Region, and in a GuardDuty administrator account the
+members' findings too. LoopProof doesn't call either action yet: the connector grants them first, so that you don't
+need to upgrade it again when LoopProof starts to read.
 
 The forwarder role may only `events:PutEvents` on LoopProof's bus, and only EventBridge, for this rule, may assume it.
 What the rule forwards leaves your account: GuardDuty's findings at every severity, and the other products' findings
@@ -60,9 +76,9 @@ Filling the parameters takes `ssm:PutParameter`, and with a customer-managed key
 
 The findings of the accounts in `excluded_accounts` never leave your account: the forwarding rule drops them. IAM
 can't limit `securityhub:GetFindings` to some accounts, so the connector role can still read their findings through
-`GetFindingsV2`, nor the aggregator query to some accounts; LoopProof reads the list from the parameter to leave them
-out. The list itself isn't secret: the plan shows it, and anyone in your account allowed `ssm:GetParameter` on it can
-read it.
+`GetFindingsV2`, nor `guardduty:GetFindings` or the aggregator query; LoopProof reads the list from the parameter to
+leave them out. The list itself isn't secret: the plan shows it, and anyone in your account allowed `ssm:GetParameter`
+on it can read it.
 
 ## Accept rules
 
