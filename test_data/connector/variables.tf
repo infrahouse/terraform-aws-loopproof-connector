@@ -20,6 +20,19 @@ variable "registration_url" {
   type = string
 }
 
+variable "external_ids" {
+  type      = list(string)
+  sensitive = true
+  default   = null
+}
+
+variable "registration_token" {
+  type      = string
+  sensitive = true
+  ephemeral = true
+  default   = null
+}
+
 variable "severities" {
   type    = list(string)
   default = null

@@ -18,9 +18,9 @@ your Security Hub findings into Linear tickets, and nothing more:
   tells LoopProof which they are.
 * **Self-registration.** On the apply that creates the role, the module reports the role's ARN and the Region to
   LoopProof, once, with a registration token.
-* **Credentials in your parameter store.** The ExternalIds and the token live in SSM SecureString parameters in your
-  account; the module reads them, so neither is ever in your code, and the token is in neither the plan nor the
-  state.
+* **Credentials kept out of your code.** The ExternalIds and the token live in SSM SecureString parameters in your
+  account, which the module reads, or where your Terraform may not decrypt those, in your runner's secrets, which set
+  two variables. The token is in neither the plan nor the state.
 
 ## Features
 
@@ -71,4 +71,6 @@ module "loopproof_connector" {
 }
 ```
 
-Then apply, fill both parameters, and apply again. Next: [Getting Started](getting-started.md).
+Then apply, fill both parameters, and apply again. If your Terraform may not decrypt SSM parameters, pass both values
+from variables your runner sets instead: see [Without SSM](getting-started.md#without-ssm). Next:
+[Getting Started](getting-started.md).

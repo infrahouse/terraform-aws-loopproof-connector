@@ -48,23 +48,21 @@ from tests.conftest import (
 )
 
 # The release tenants run before this one.
-UPGRADE_FROM_VERSION = "1.5.0"
+UPGRADE_FROM_VERSION = "1.6.0"
 REGISTRY_SOURCE = "registry.infrahouse.com/infrahouse/loopproof-connector/aws"
 # Terraform merges an override file's module block into the root's, so this one swaps the root's source,
 # this checkout, for the release on the registry.
 OVERRIDE_FILE = osp.join(UPGRADE_ROOT, "main_override.tf")
 FORWARDER_ROLE_NAME = f"loopproof-{TEST_ENVIRONMENT}-forwarder"
-# All the upgrade may create: the connector role's read of GuardDuty's findings (IH-239). 1.5.0 already has the
-# tenant's settings.
-ADDED: Set[str] = {
-    "module.connector.aws_iam_role_policy.connector_guardduty_findings",
-}
+# All the upgrade may create: nothing. This release adds external_ids and registration_token (IH-242), which a
+# tenant whose values are in SSM parameters, as this root's are, leaves unset.
+ADDED: Set[str] = set()
 # What the plan updates in place, and which of their attributes: nothing, an accept rule's parameter included.
 # The connector role is checked apart: see ROLE_UPDATED.
 UPDATED: Dict[str, List[str]] = {}
-# What the plan changes of the connector role: its description, which names GuardDuty's findings, and at a
-# release its module_version tag. Never its trust policy, which holds the ExternalId.
-ROLE_UPDATED: List[str] = ["description"]
+# What the plan changes of the connector role: nothing but, at a release, its module_version tag. Never its trust
+# policy, which holds the ExternalId.
+ROLE_UPDATED: List[str] = []
 # Accept rules of every shape the previous release takes, as test_accept_rules.py has them: the exception's
 # finding type holds a character jsonencode escapes, and the long rule characters SSM counts twice or on their
 # own. LoopProof numbers a rule's versions by its bytes, so this checkout must publish the same bytes for each.
@@ -134,11 +132,10 @@ def test_upgrade_from_previous_release(
     registration_server,
 ):
     """
-    Changing the version creates the connector role's policy guardduty-findings, and changes the role's
-    description in place, and at a release its module_version tag, and nothing else: not the role's trust
-    policy. Each accept rule's parameter and the tenant's settings' keep their bytes and their version, nothing
-    is replaced, the forwarding rule and the forwarder role's trust policy stay as they were, the connector
-    doesn't register again, and the next plan is empty.
+    Changing the version changes the connector role's module_version tag in place, at a release, and nothing
+    else: not the role's trust policy. Each accept rule's parameter and the tenant's settings' keep their bytes
+    and their version, nothing is created or replaced, the forwarding rule and the forwarder role's trust policy
+    stay as they were, the connector doesn't register again, and the next plan is empty.
     """
     write_terraform_tf(UPGRADE_ROOT, aws_provider_version)
     write_tfvars(

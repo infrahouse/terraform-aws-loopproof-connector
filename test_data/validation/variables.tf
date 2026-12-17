@@ -16,11 +16,26 @@ variable "control_plane_account_id" {
 }
 
 variable "external_ids_parameter_arn" {
-  type = string
+  type    = string
+  default = null
+}
+
+variable "external_ids" {
+  type      = list(string)
+  sensitive = true
+  default   = null
 }
 
 variable "registration_token_parameter_arn" {
-  type = string
+  type    = string
+  default = null
+}
+
+variable "registration_token" {
+  type      = string
+  sensitive = true
+  ephemeral = true
+  default   = null
 }
 
 variable "event_bus_arn" {

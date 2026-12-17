@@ -1,5 +1,5 @@
 terraform {
-  # Ephemeral resources, and ephemeral values in a provisioner's environment, arrived in 1.10.
+  # Ephemeral resources and input variables, and ephemeral values in a provisioner's environment, arrived in 1.10.
   required_version = ">= 1.10"
 
   required_providers {

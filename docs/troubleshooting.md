@@ -31,6 +31,33 @@ values, the same value twice, or a value that isn't 43 characters of `A-Z`, `a-z
 doesn't show the value; read it with `aws ssm get-parameter --with-decryption` and put it back as `["<ExternalId>"]`,
 or `["<old>","<new>"]` during a rotation.
 
+## The plan fails with "Neither … is set", "… are both set" or "must both come from"
+
+The ExternalIds and the registration token each come from one of two inputs, and both values the same way: set
+`external_ids_parameter_arn` and `registration_token_parameter_arn`, or `external_ids` and `registration_token`. The
+message names the inputs that are missing, or set together. On the first apply of a new root with Part 1, it can come at
+the apply instead; see [Configuration](configuration.md#inputs).
+
+If you pass `registration_token` and the message says that neither input of the token is set, your root's own variable
+is `null`: your runner doesn't set it, and the variable has a default. Declare it without one, as in
+[Without SSM](getting-started.md#without-ssm), and Terraform names the variable that isn't set.
+
+## The plan fails with "external_ids must list" or "registration_token must be"
+
+The value your runner set has the wrong shape; the message doesn't show it. `TF_VAR_loopproof_external_ids` takes a JSON
+list, `["<ExternalId>"]`, or `["<old>","<new>"]` during a rotation, and `TF_VAR_loopproof_registration_token` the token
+as LoopProof showed it, `lprt_…`. An empty token is usually a secret the runner doesn't have, and a line break one that
+was saved with it.
+
+"Variables not allowed", "Missing expression" or "list of string required" for `loopproof_external_ids` is Terraform's
+own error for the same mistake: an ExternalId without its brackets and quotes, or nothing at all.
+
+## The apply fails with "must also be set during the apply phase"
+
+Your runner set `TF_VAR_loopproof_registration_token` for the plan, but not for the apply. The token's variable is
+ephemeral, so the saved plan doesn't hold it, and the apply needs it again. The apply changed nothing. Have the runner
+set both variables for both steps, and apply again.
+
 ## The apply fails with "LoopProof refused the connector registration"
 
 LoopProof answered the registration with a 4xx. The role and the forwarding were created; only the registration
@@ -39,8 +66,9 @@ failed, and it is tainted.
 * A `401` usually means the token expired before it registered anything (it's valid for 24 hours), or was replaced
   by a newer one. A `409` means the token already registered another role or, once LoopProof has proven your account,
   that this role isn't the one your tenant has; LoopProof's answer says which.
-* Get a new registration token, put it in the token parameter, and run a plain `terraform apply`: the tainted
-  registration runs again by itself. Where the token comes from depends on whether LoopProof has proven your account:
+* Get a new registration token, put it in the token parameter, or without SSM in your runner's secrets, and run a plain
+  `terraform apply`: the tainted registration runs again by itself. Where the token comes from depends on whether
+  LoopProof has proven your account:
   * before, from LoopProof's onboarding;
   * after, an admin of your tenant mints one on LoopProof's Settings page, with "Mint a new registration token". A
     minted token registers only the role your tenant already has, so it can't fix a `409`: nothing changes the role
@@ -70,13 +98,27 @@ The registration runs on the apply that creates the role, when the role is repla
 * **Before LoopProof has proven your account,** paste the role ARN and the Region into LoopProof's onboarding, which
   registers the role without a token, as in
   [A machine that can't reach LoopProof](getting-started.md#a-machine-that-cant-reach-loopproof). The registration
-  stays tainted until an apply runs from a machine that reaches LoopProof.
+  stays tainted, and don't clear it yet: until the proof, the registration or the paste is what tells LoopProof your
+  role.
 * **Once LoopProof has proven your account,** there is no way to register from that machine: LoopProof takes no
-  paste, and a registration token works only in a call that reaches LoopProof. Run one apply from a machine that
-  reaches LoopProof, with a registration token in the parameter: the one the connector registered with, if no newer
-  one has replaced it, or a new one an admin of your tenant mints on LoopProof's Settings page. Until then, LoopProof
-  keeps using the role, since a replaced role keeps its ARN, but every apply from the other machine fails at the
-  registration.
+  paste, and a registration token works only in a call that reaches LoopProof. But LoopProof needs no registration any
+  more. The role's name is fixed, `loopproof-<environment>-connector`, so a replaced role keeps its ARN, LoopProof keeps
+  using it, and a registration could only repeat what LoopProof has. So stop the failing applies from that machine:
+
+    ```bash
+    terraform untaint 'module.<name>.terraform_data.registration'
+    ```
+
+  Later applies then make no call, until the role is replaced again or you run `terraform apply -replace` on the
+  registration. Untainting registers nothing, and nothing at LoopProof needs to change. To register all the same, run
+  one apply from a machine that reaches LoopProof, with a registration token in the parameter or the variable: the one
+  the connector registered with, if no newer one has replaced it, or a new one an admin of your tenant mints on
+  LoopProof's Settings page.
+
+**To tell whether LoopProof has proven your account,** open LoopProof's onboarding page. Once it has, the page says
+"Account 111122223333 is proven, and the tenant is set up.", with the ID of your account: check that it is the account
+this connector is in. If the page says anything else, such as that LoopProof is proving the account, don't untaint: an
+untainted registration that LoopProof never received leaves nothing to say so in Terraform.
 
 ## The apply fails with "registers the connector role with curl, which isn't on PATH"
 
@@ -91,7 +133,10 @@ Debian 11 ships 7.74. Install a newer `curl` first on `PATH`, or apply from anot
 
 The module reads both parameters on every plan. Check that they still exist, in the account and Region of the AWS
 provider, and that your credentials allow `ssm:GetParameter` on them, and `kms:Decrypt` with a customer-managed key;
-see [Security](security.md#permissions-for-whoever-applies-it).
+see [Security](security.md#permissions-for-whoever-applies-it). If they may not decrypt SSM parameters, install the
+connector [without SSM](getting-started.md#without-ssm). There, an `AccessDeniedException` names one of the module's own
+`String` parameters, such as `/loopproof/<environment>/tenant-settings`, which Terraform reads with `ssm:GetParameter`
+too.
 
 ## The plan fails with "threat_accept_rules: …" or "vulnerability_accept_rules: …"
 
@@ -138,8 +183,9 @@ The tags of the module's own account's ECR repositories don't depend on any of t
 
 ## LoopProof reports AccessDenied when it assumes the role
 
-* The ExternalIds' parameter doesn't hold the value LoopProof holds. During a rotation, keep both values until
-  LoopProof has switched, and apply after each change: the trust policy changes only on apply.
+* The ExternalIds' parameter, or without SSM your runner's secret, doesn't hold the value LoopProof holds. During a
+  rotation, keep both values until LoopProof has switched, and apply after each change: the trust policy changes only
+  on apply.
 * `environment` or `control_plane_account_id` doesn't match LoopProof's environment. The trust policy only accepts
   the roles `loopproof-<environment>-*` of that account.
 * IAM applies a trust policy change gradually: for a few minutes after an apply, STS may refuse a newly added

@@ -1,5 +1,30 @@
 # Upgrading
 
+## From 1.6.0
+
+This release lets a tenant whose Terraform may not decrypt SSM parameters install the connector: the ExternalIds and the
+registration token can come from two variables your runner sets, instead of the two SSM parameters. It adds the inputs
+`external_ids` and `registration_token`, both optional, and makes `external_ids_parameter_arn` and
+`registration_token_parameter_arn` optional. See [Without SSM](getting-started.md#without-ssm). No output changes, and
+LoopProof's generated module call needs no change but its version.
+
+### Steps
+
+1. **Change the module's version** and run `terraform init`.
+2. **`terraform apply`.** The plan changes the connector role's `module_version` tag in place, and nothing else.
+
+Keep your two parameters, and their ARNs in the module call: nothing about them changes. The role's trust policy stays
+as it is, the registration doesn't run again, and the registration token isn't needed.
+
+The new inputs have the names of two that 0.3.0 had and 1.0.0 removed, but they are new:
+
+* they are optional, for a tenant that can't use SSM, and the module refuses them beside the parameters' ARNs;
+* `registration_token` is ephemeral, so it is in neither the plan nor the state, and it registers once, on the apply
+  that creates the role, however long it stays set. 0.3.0 called LoopProof on every plan and apply while its token was
+  set;
+* keep it set. 0.3.0's was for the first apply; this one also registers the role again if the role is ever replaced, and
+  a plan without it fails.
+
 ## From 1.5.0
 
 This release lets the connector role read GuardDuty's own copy of its findings, with `guardduty:ListDetectors` and
@@ -119,8 +144,9 @@ are, and none is replaced. The registration doesn't run again, and the registrat
 
 ## From 0.3.0
 
-This release reads the ExternalIds and the registration token from two SSM parameters in your account, and registers
-once, at apply, with `curl`. Its interface changed:
+1.0.0 and later read the ExternalIds and the registration token from two SSM parameters in your account, and register
+once, at apply, with `curl`. The interface changed. `external_ids` and `registration_token` are inputs again in the
+release after 1.6.0, for a tenant that can't use SSM, but they aren't 0.3.0's: see [From 1.6.0](#from-160).
 
 * `external_ids`, a sensitive list, becomes `external_ids_parameter_arn`: the ARN of a SecureString parameter that
   holds the list as JSON.

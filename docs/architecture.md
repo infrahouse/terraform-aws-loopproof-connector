@@ -11,7 +11,7 @@ flowchart LR
         PARAM["SSM parameter /loopproof/&lt;env&gt;/excluded-accounts"]
         RULES["SSM parameters /loopproof/&lt;env&gt;/accept-rules/*"]
         SETTINGS["SSM parameter /loopproof/&lt;env&gt;/tenant-settings"]
-        CREDS["SSM parameters: ExternalIds, registration token"]
+        CREDS["ExternalIds and registration token: SSM parameters, or the runner's variables"]
         ECR["ECR repositories, every Region"]
         AGG["Config aggregators, such as Control Tower's"]
         GD["GuardDuty, every Region"]
@@ -44,8 +44,8 @@ conditions:
 
 * `ArnLike aws:PrincipalArn` `arn:aws:iam::<account>:role/loopproof-<environment>-*`: only LoopProof's own roles
   for that environment;
-* `StringEquals sts:ExternalId` over the ExternalIds in the parameter that `external_ids_parameter_arn` names: one
-  value, or two during a rotation.
+* `StringEquals sts:ExternalId` over the ExternalIds, from the parameter that `external_ids_parameter_arn` names or
+  from `external_ids`: one value, or two during a rotation.
 
 Its inline policy `security-hub-findings`:
 
@@ -298,10 +298,13 @@ don't know, at every level, and every value LoopProof's `tenant_settings` table 
 `tenant-settings-parameter` allows `ssm:GetParameter` on this parameter alone; LoopProof reads it every 15 minutes. It
 is a `String` parameter, which needs no KMS permission.
 
-## The parameters
+## The ExternalIds and the registration token
 
-The tenant's root creates two SSM SecureString parameters (Part 1), with the write-only placeholder `unset`, and
-passes their ARNs to the module (Part 2). The module reads them with the AWS provider's credentials:
+Each comes from one of two inputs, and both the same way: from SSM parameters, or from variables.
+
+**From SSM parameters.** The tenant's root creates two SSM SecureString parameters (Part 1), with the write-only
+placeholder `unset`, and passes their ARNs to the module (Part 2). The module reads them with the AWS provider's
+credentials:
 
 * the ExternalIds with `data "aws_ssm_parameter"`, decrypted. Two postconditions check the value before anything
   uses it: first that it isn't the placeholder, then that it is a JSON list of one or two ExternalIds. Only then
@@ -312,6 +315,17 @@ On a new root's first apply, the parameters' ARNs are unknown at plan, so both r
 the parameters; the ExternalIds' check then stops the run at the placeholder. After the tenant fills both, the next
 apply creates the connector.
 
+**From variables,** where the tenant's Terraform may not decrypt SSM parameters. The tenant's root has no Part 1, and
+passes `external_ids`, a sensitive input, and `registration_token`, a sensitive and ephemeral one, from variables whose
+values the runner sets at run time. The module reads neither parameter. Both values are known at plan, so one apply
+creates the connector and registers it. The check of `external_ids` is the parameter's, and the trust policy is built
+from `local.external_ids` either way.
+
+The checks of the two ARN inputs hold each value to one source, and both values to the same way. `external_ids`, set or
+not, decides the way for both: Terraform needs to know at plan whether to read the parameters, the ARNs of Part 1's
+parameters are unknown on the first plan, and an ephemeral value, the token, can't decide it. That is why the module
+takes both values the same way and refuses one of each.
+
 ## Registration
 
 `terraform_data.registration`, keyed on the role's ARN (`triggers_replace`), runs a `local-exec` provisioner when it
@@ -319,15 +333,16 @@ is created: `/bin/sh files/register.sh`, after the role and its policies exist. 
 
 1. checks `command -v curl` and `curl --version`, and fails with a plain message without curl 7.76.0 or later;
 2. fails, naming the parameter, if the token parameter holds the placeholder or something that doesn't start with
-   `lprt_`;
+   `lprt_`; the module checks a token from a variable at plan;
 3. POSTs `{"role_arn": "<role arn>", "region": "<region>"}` to `registration_url` with
    `curl -sS --fail-with-body --max-time 30`, the header `Authorization: Bearer <token>` read from standard input;
 4. succeeds on a 2xx; fails at once on a 4xx; tries again after a connection error, a timeout or a 5xx, four
    attempts in all.
 
-A failure prints LoopProof's answer and what to do, and leaves the resource tainted, so the next apply runs it
-again. A replaced role has an unknown ARN in the plan, which replaces the resource and registers again; so does
-`terraform apply -replace`. Nothing else does: later plans and applies make no call. See
+A failure prints LoopProof's answer and what to do, and leaves the resource tainted, so the next apply runs it again. A
+replaced role has an unknown ARN in the plan, which replaces the resource and registers again; so does
+`terraform apply -replace`. Nothing else does: nothing that decides a replacement refers to the token, so later plans
+and applies make no call, also while the token's variable stays set. See
 [Security](security.md#the-registration-token) for what Terraform prints and stores.
 
 What to do depends on whether LoopProof has proven the account, which the script can't see, so it says both:

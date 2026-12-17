@@ -38,6 +38,46 @@ module "loopproof_connector" {
 Apply, fill both parameters, apply again: see [Getting Started](getting-started.md#first-deployment). A runnable
 version is in [examples/basic](https://github.com/infrahouse/terraform-aws-loopproof-connector/tree/main/examples/basic).
 
+## The install without SSM
+
+Where your Terraform may not decrypt SSM parameters, leave Part 1 out and pass both values from variables, whose values
+your runner sets from its own secrets, as `TF_VAR_loopproof_external_ids` and `TF_VAR_loopproof_registration_token`:
+
+```hcl
+terraform {
+  required_version = ">= 1.10.5"
+}
+
+variable "loopproof_external_ids" {
+  description = "ExternalIds that LoopProof presents to the connector role. The runner sets it from its secrets."
+  type        = list(string)
+  sensitive   = true
+}
+
+variable "loopproof_registration_token" {
+  description = "Registration token from LoopProof's onboarding. The runner sets it from its secrets."
+  type        = string
+  sensitive   = true
+  ephemeral   = true
+}
+
+module "loopproof_connector" {
+  source  = "registry.infrahouse.com/infrahouse/loopproof-connector/aws"
+  version = "1.6.0"
+
+  environment              = "production"
+  control_plane_account_id = "123456789012"
+  external_ids             = var.loopproof_external_ids
+  registration_token       = var.loopproof_registration_token
+  event_bus_arn            = "arn:aws:events:us-west-1:123456789012:event-bus/loopproof-production-findings"
+  registration_url         = "https://api.loopproof.ai/connector/registrations"
+}
+```
+
+One apply creates the connector and registers it. Never write either value in code, a comment or a tfvars file, and keep
+both variables set afterwards: see [Getting Started](getting-started.md#without-ssm). A runnable version is in
+[examples/variables](https://github.com/infrahouse/terraform-aws-loopproof-connector/tree/main/examples/variables).
+
 ## Parameters you manage another way
 
 Skip Part 1 and pass the ARNs of your own SecureString parameters, in the account and Region of the AWS provider:
@@ -214,10 +254,13 @@ The Terraform doesn't change; the parameter does.
     terraform apply
     ```
 
+Without SSM, change your runner's secret for `TF_VAR_loopproof_external_ids` instead, to `["<old>","<new>"]` in step 1
+and `["<new>"]` in step 3, and apply after each change.
+
 Neither apply replaces the role: Terraform updates its trust policy in place, and the role doesn't register again.
 The wait in step 2 is for IAM: for a few minutes after the first apply, STS still refuses the new value now and then.
 
 ## Registering again
 
 `terraform apply -replace=module.loopproof_connector.terraform_data.registration` makes the registration call once
-more, with the token in the parameter. LoopProof answers `200` for a role it already has.
+more, with the token in the parameter or the variable. LoopProof answers `200` for a role it already has.

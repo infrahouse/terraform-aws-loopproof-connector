@@ -35,8 +35,9 @@ permissions, a long-lived ExternalId in a tfvars file, and an ARN pasted into a 
   Tower's, whose answers can hold any configuration an aggregator holds;
 * lists your GuardDuty detectors and reads GuardDuty's findings by their IDs, and nothing else of GuardDuty;
 * treats the ExternalId and the registration token as credentials: it reads both from SSM SecureString parameters
-  in your account, never from its inputs, so neither is ever in your code or a tfvars file, and the token is in
-  neither the plan nor the state;
+  in your account or, where your Terraform may not decrypt those, takes both from variables your runner sets from its
+  own secrets. Neither value belongs in your code or a tfvars file, and the token is in neither the plan nor the
+  state;
 * rotates the ExternalId without a single failed `AssumeRole`, and without a change to your Terraform;
 * registers itself once, at apply, and never calls LoopProof on a plan.
 
@@ -61,15 +62,18 @@ permissions, a long-lived ExternalId in a tfvars file, and an ARN pasted into a 
   `tenant_settings` and changed by pull request, published in SSM for LoopProof to read, LoopProof's defaults for
   those you leave out
 * Forwarder role that may only `events:PutEvents` on LoopProof's bus
-* The ExternalIds read from an SSM parameter, checked before use; the registration token read as an ephemeral value
+* The ExternalIds and the registration token from SSM parameters, or both from variables: the ExternalIds checked
+  before use, the token an ephemeral value either way
 * Self-registration once, at apply, with `curl`, retried on connection errors and 5xx answers only
-* Input validation for account ID, parameter ARNs, bus ARN, registration URL, severities, excluded accounts, the
-  shape of each accept rule, and your settings, refusing a misspelled one
+* Input validation for account ID, parameter ARNs, the two values when they come from variables, bus ARN,
+  registration URL, severities, excluded accounts, the shape of each accept rule, and your settings, refusing a
+  misspelled one
 
 ## Quick Start
 
 LoopProof's onboarding shows you the ExternalId and a registration token, once, and generates the Terraform for
-you, in two parts that go in the same root. It looks like this.
+you, in two parts that go in the same root. It looks like this. If your Terraform may not decrypt SSM parameters,
+install it [without SSM](#without-ssm-both-values-from-variables) instead.
 
 **Part 1, the values.** Two SSM SecureString parameters in the account and Region where you install the connector,
 created with the placeholder `unset`. The placeholder is write-only (`value_wo`), so Terraform never stores or
@@ -147,6 +151,67 @@ printf '%s' "$value" | aws ssm put-parameter --overwrite --type SecureString \
 If Part 1 gives the parameters a customer-managed KMS key (`key_id`), add `--key-id` with that key to both
 commands: without it, SSM re-encrypts the value with the default key `aws/ssm`.
 
+### Without SSM: both values from variables
+
+Where your Terraform may not decrypt SSM parameters, skip Part 1, and pass both values to the module from two
+variables of your root, which the machine that runs Terraform, your runner, sets from its own secrets:
+
+```hcl
+terraform {
+  required_version = ">= 1.10.5"
+}
+
+variable "loopproof_external_ids" {
+  description = "ExternalIds that LoopProof presents to the connector role. The runner sets it from its secrets."
+  type        = list(string)
+  sensitive   = true
+}
+
+variable "loopproof_registration_token" {
+  description = "Registration token from LoopProof's onboarding. The runner sets it from its secrets."
+  type        = string
+  sensitive   = true
+  ephemeral   = true
+}
+
+module "loopproof_connector" {
+  source  = "registry.infrahouse.com/infrahouse/loopproof-connector/aws"
+  version = "1.6.0"
+
+  environment              = "production"
+  control_plane_account_id = "123456789012"
+  external_ids             = var.loopproof_external_ids
+  registration_token       = var.loopproof_registration_token
+  event_bus_arn            = "arn:aws:events:us-west-1:123456789012:event-bus/loopproof-production-findings"
+  registration_url         = "https://api.loopproof.ai/connector/registrations"
+}
+```
+
+1. **Put both values in your runner's secrets,** and have it set them as environment variables, for the plan and for
+   the apply:
+
+    | Environment variable | Value |
+    |----------------------|-------|
+    | `TF_VAR_loopproof_external_ids` | The ExternalId, in a JSON list: `["<ExternalId>"]` |
+    | `TF_VAR_loopproof_registration_token` | The registration token, `lprt_…`, as it is |
+
+   Never write either value in code, a comment or a tfvars file, and never pass it with `-var`. Terraform can't tell
+   where a variable's value came from, so the module can't check this for you.
+2. **`terraform apply`**, or `terraform plan -out=<file>` and `terraform apply <file>`. One apply creates the
+   connector and registers the role with LoopProof: there's nothing to fill.
+
+* **The apply needs the token again.** Its variable is ephemeral, so that the token is in no saved plan. An apply of
+  a saved plan without it stops before it creates anything, and says that `loopproof_registration_token` must also be
+  set during the apply phase.
+* **Keep both variables set** after the connector registers: every plan, apply and destroy needs them. A token that
+  stays set registers nothing again; see [Keep the token](#keep-the-token).
+* **Both values come the same way.** The module refuses a plan with one value from a parameter and the other from a
+  variable, with a value from both, and with a value from neither.
+* **Use Terraform 1.10.5 or later.** Terraform 1.10.0 refuses to apply a saved plan while
+  `TF_VAR_loopproof_external_ids` is set, and its error shows the ExternalId (observed on 2026-12-16).
+
+A runnable version is in [examples/variables](examples/variables/).
+
 ### Where to install it
 
 Install it in the account where Security Hub collects your findings, in Security Hub's **home Region**:
@@ -161,45 +226,57 @@ There, Security Hub's event feed includes the findings of the member accounts an
 
 Besides managing IAM roles, EventBridge rules and SSM parameters:
 
-* `ssm:GetParameter` on `/loopproof/<environment>/*`: the module reads both parameters on every plan and apply;
-* `kms:Decrypt` on the key, if Part 1 gives the parameters a customer-managed key instead of the default
-  `aws/ssm`, whose key policy already allows it to the account's principals;
 * `curl` 7.76.0 or later on the machine that runs Terraform, Linux or macOS, with HTTPS access to
-  `registration_url`. Windows isn't supported.
+  `registration_url`. Windows isn't supported;
+* with the two values in SSM parameters:
+  * `ssm:GetParameter` on `/loopproof/<environment>/*`: the module reads both parameters, decrypted, on every plan
+    and apply;
+  * `kms:Decrypt` on the key, if Part 1 gives the parameters a customer-managed key instead of the default
+    `aws/ssm`, whose key policy already allows it to the account's principals;
+  * for the fill commands, `ssm:PutParameter`, and with a customer-managed key `kms:Encrypt` and
+    `kms:GenerateDataKey`;
+* with the two values from variables, nothing more: Terraform reads no `SecureString` parameter, and needs no KMS
+  permission.
 
-The fill commands need `ssm:PutParameter`, and with a customer-managed key `kms:Encrypt` and `kms:GenerateDataKey`.
+Either way, the module publishes your excluded accounts, accept rules and settings in SSM `String` parameters, which
+aren't encrypted, and managing those takes `ssm:GetParameter` on them: Terraform reads them on every plan and apply. The
+AWS provider sets `WithDecryption` on each of those reads too, where it changes nothing, so a policy or an alert that
+goes by the call, not by the key, meets it.
 
 ### The values are credentials
 
 LoopProof generates the ExternalId and the token, and treats both as credentials; so does the module:
 
-* neither is an input, so neither is ever in your code or a tfvars file;
-* the ExternalIds are checked before they're used: the placeholder, or a value that isn't a JSON list of one or two
-  ExternalIds, stops the run with a message that names the parameter and never shows the value;
+* it takes both from SSM parameters, by their ARNs, or both from variables, so neither needs to be in your code or a
+  tfvars file. Keep them out: where a variable's value comes from is the one thing here that the module can't check;
+* the ExternalIds are checked before they're used: the placeholder, or anything but one or two ExternalIds, stops the
+  run with a message that names the parameter, or the input, and never shows the value;
 * the plan shows the connector role's trust policy, which holds the ExternalIds, as `(sensitive value)`;
-* the token is read as an ephemeral value: it is in neither the plan nor the state, and reaches `curl` through its
-  environment and standard input, never a command line;
+* the token is an ephemeral value, read from its parameter or passed in: it is in neither the plan nor the state, and
+  reaches `curl` through its environment and standard input, never a command line;
 * no output, tag or description holds either.
 
-The ExternalIds are in the state, and so in any saved plan file (`terraform plan -out`), in the module's read and
-the trust policy, and readable in the role by anyone in your account allowed `iam:GetRole`. That is unavoidable, and
-inside your account; protect saved plans, such as CI artifacts, as you protect the state.
+The ExternalIds are in the state, in the trust policy and in the module's read of their parameter. They are in any
+saved plan file (`terraform plan -out`) too, which also holds the value of a variable that isn't ephemeral, as
+`loopproof_external_ids` isn't. And anyone in your account allowed `iam:GetRole` can read them in the role. That is
+unavoidable, and inside your account; protect saved plans, such as CI artifacts, as you protect the state.
 
-At `TF_LOG=DEBUG` the AWS provider logs the responses of its AWS calls but an ephemeral read's, so a debug log of
-this root holds both values: refreshing Part 1's parameters reads them decrypted, and the module's read of the
-ExternalIds and the role's trust policy show the ExternalIds. Treat such a log as a secret.
+Terraform's own log, which `TF_LOG` turns on, holds the ExternalIds too, in the role's trust policy: at every level but
+`ERROR`, when the role is created or its trust policy changes. At `DEBUG`, the AWS provider also logs the responses of
+its AWS calls but an ephemeral read's, so the log of a root with Part 1 holds both values: refreshing the parameters
+reads them decrypted. Without Part 1, no log holds the token. Treat such a log as a secret.
 
-`terraform destroy` deletes the parameters with their values, which is right for an uninstall; know it before you
+`terraform destroy` deletes Part 1's parameters with their values, which is right for an uninstall; know it before you
 destroy the root for another reason.
 
 ### Rotating the ExternalId
 
-1. Put both values in the parameter, `["<old>","<new>"]`, and apply. LoopProof's calls keep working with the old
-   one.
+1. Put both values in the parameter, or without SSM in your runner's secret for `TF_VAR_loopproof_external_ids`, as
+   `["<old>","<new>"]`, and apply. LoopProof's calls keep working with the old one.
 2. Wait at least 10 minutes, then tell LoopProof to switch; it now presents the new one.
-3. Put the new one only, `["<new>"]`, and apply.
+3. Put the new one only, `["<new>"]`, in the same place, and apply.
 
-Your Terraform doesn't change: each apply reads the parameter and updates the trust policy in place. IAM applies a
+Your Terraform doesn't change: each apply takes the new list and updates the trust policy in place. IAM applies a
 trust policy change gradually. For a few minutes after step 1, some STS requests still see the old policy and refuse
 the new value, while the old value keeps working throughout. That's why step 2 waits, and why the old value stays
 listed until LoopProof has switched.
@@ -207,43 +284,46 @@ listed until LoopProof has switched.
 ### Registration
 
 On the apply that creates the connector role, the module POSTs the role's ARN and the Region it's applied in to
-`registration_url`, once, with `curl`, and `Authorization: Bearer <token>` from the token parameter. Later plans and
-applies make no call.
+`registration_url`, once, with `curl`, and `Authorization: Bearer <token>`, the token from its parameter or your
+runner's variable. Later plans and applies make no call, whether or not the variable stays set.
 
 LoopProof reads your Security Hub findings in that Region, the AWS provider's Region where you apply the module:
 Security Hub's home Region, if you install it [where it belongs](#where-to-install-it). An IAM role ARN names no
 Region, so LoopProof can't learn it from the ARN.
 
 * **A refused call** (HTTP 4xx, such as an expired token) fails the apply. The error shows LoopProof's answer and
-  says to get a new registration token in LoopProof and put it in the token parameter. 4xx answers aren't retried.
+  says to get a new registration token in LoopProof and where to put it: in the token parameter, or in the variable
+  behind `registration_token`. 4xx answers aren't retried.
 * **Where a new token comes from** depends on whether LoopProof has proven your account, a later onboarding step in
   which it assumes the role. The module can't tell, so the error names both places:
   * before, LoopProof's onboarding gives you one;
   * after, an admin of your tenant mints one on LoopProof's Settings page, with "Mint a new registration token". A
     minted token registers only the role your tenant already has: LoopProof answers `200` and changes nothing.
 
-  A new token replaces the one before it, which stops working at once, the one in your parameter included.
+  A new token replaces the one before it, which stops working at once, the one you keep included.
 * **The paste.** The error also gives the role's ARN and the Region. Before LoopProof has proven your account, you
   can paste them into LoopProof's onboarding instead. After, LoopProof takes no paste.
-* **Once the new token is in the parameter, apply again.** The failed registration is tainted, so the plain apply
-  registers by itself.
+* **Once the new token is in the parameter, or in your runner's secrets, apply again.** The failed registration is
+  tainted, so the plain apply registers by itself.
 * **Connection errors and 5xx answers** are retried, four attempts in all, before the apply fails the same way.
 * **The call runs again** when the role is replaced, and with `terraform apply -replace` on
   `module.<name>.terraform_data.registration`. LoopProof answers `200` for a role it already has.
 * While the call runs, Terraform shows its output as `(output suppressed due to ephemeral value in config)`, because
   the token is in its environment; when it fails, the error shows everything it printed. It never prints the token.
 
-### Keep the token in its parameter
+### Keep the token
 
-Leave the registration token in its parameter after the connector registers, expired or not. It is what registers
-the role again when the role is replaced, or with `terraform apply -replace`: LoopProof answers `200` to its tenant's
-token for the role it already has, whatever the token's expiry, until a new one replaces it. A parameter put back to
-`unset`, or holding another value, makes the next of those registrations fail on every apply, until it holds a token
+Leave the registration token where it is after the connector registers, expired or not: in its parameter, or without
+SSM in your runner's secrets, set as `TF_VAR_loopproof_registration_token`. It is what registers the role again when
+the role is replaced, or with `terraform apply -replace`: LoopProof answers `200` to its tenant's token for the role it
+already has, whatever the token's expiry, until a new one replaces it. A parameter put back to `unset`, or a parameter
+or a variable holding another value, makes the next of those registrations fail on every apply, until it holds a token
 from LoopProof again: before LoopProof has proven your account, a new one from LoopProof's onboarding; after, one an
-admin of your tenant mints on LoopProof's Settings page.
+admin of your tenant mints on LoopProof's Settings page. Without SSM, a variable that is no longer set, or doesn't look
+like a token, stops every plan.
 
 A new token is unused, and LoopProof refuses an unused token once its 24 hours have passed, so register with it as
-soon as it is in the parameter: `terraform apply -replace=module.<name>.terraform_data.registration`, which LoopProof
+soon as it is in place: `terraform apply -replace=module.<name>.terraform_data.registration`, which LoopProof
 answers with `200` and which changes nothing, or a plain `terraform apply` if the registration is tainted. Once it has
 registered, it keeps working for the role until a newer one replaces it.
 
@@ -255,13 +335,22 @@ The registration needs HTTPS from the machine that runs Terraform to `registrati
 creates everything else, then fails at the registration with `curl`'s error, the role's ARN and the Region. Before
 LoopProof has proven your account, paste those into LoopProof's onboarding, which registers the role without a
 token. The registration stays tainted, so each later apply tries again and fails the same way, until one runs from a
-machine that can reach LoopProof.
+machine that can reach LoopProof, or until LoopProof has proven your account and you clear the taint, as below.
 
 Once LoopProof has proven your account, it takes no paste: the registration needs a registration token and a machine
 that reaches LoopProof. Replacing the role, or `terraform apply -replace` on the registration, from a machine that
-can't reach LoopProof, fails at the registration, and so does every later apply from it, until one runs from a
-machine that can. LoopProof keeps using the role meanwhile, since a replaced role keeps its ARN. See
-[Troubleshooting](https://infrahouse.github.io/terraform-aws-loopproof-connector/troubleshooting/).
+can't reach LoopProof, fails at the registration, and so does every later apply from it. There is no way to register
+from that machine, but LoopProof needs no registration any more: a replaced role keeps its ARN, and LoopProof keeps
+using it. Stop the failing applies from that machine, and change nothing at LoopProof:
+
+```bash
+terraform untaint 'module.<name>.terraform_data.registration'
+```
+
+Do it only once LoopProof's onboarding page says "Account 111122223333 is proven, and the tenant is set up.", with your
+account's ID. Untainting registers nothing, and before the proof the registration, or the paste, is what tells LoopProof
+your role. See
+[Troubleshooting](https://infrahouse.github.io/terraform-aws-loopproof-connector/troubleshooting/#the-registration-fails-on-every-apply-from-a-machine-that-cant-reach-loopproof).
 
 ### Excluding accounts
 
@@ -582,7 +671,8 @@ Full documentation is at [infrahouse.github.io/terraform-aws-loopproof-connector
 
 ## Requirements
 
-* Terraform `>= 1.10` for the module, and `>= 1.11` for Part 1's write-only placeholder
+* Terraform `>= 1.11` with the two values in SSM parameters, for Part 1's write-only placeholder, or `>= 1.10.5`
+  [without SSM](#without-ssm-both-values-from-variables). The module itself takes `>= 1.10`
 * AWS provider `>= 6.0`
 * `curl` 7.76.0 or later, on Linux or macOS, with HTTPS access to LoopProof's API from the machine that runs
   Terraform
@@ -653,8 +743,10 @@ No modules.
 | <a name="input_environment"></a> [environment](#input\_environment) | LoopProof's environment, such as staging or production. It names the connector role<br/>(loopproof-<environment>-connector) and selects the control-plane roles allowed to assume it<br/>(loopproof-<environment>-*). | `string` | n/a | yes |
 | <a name="input_event_bus_arn"></a> [event\_bus\_arn](#input\_event\_bus\_arn) | ARN of LoopProof's control-plane EventBridge bus that receives the forwarded findings. | `string` | n/a | yes |
 | <a name="input_excluded_accounts"></a> [excluded\_accounts](#input\_excluded\_accounts) | IDs of the AWS accounts you exclude from LoopProof, such as an account outside your audit scope or a<br/>decommissioned one. The forwarding rule drops their findings, so they never leave this account, and the<br/>module publishes the list in the SSM parameter /loopproof/<environment>/excluded-accounts, where LoopProof<br/>reads it. A change takes effect on the next apply. | `list(string)` | `[]` | no |
-| <a name="input_external_ids_parameter_arn"></a> [external\_ids\_parameter\_arn](#input\_external\_ids\_parameter\_arn) | ARN of the SSM SecureString parameter that holds the ExternalIds LoopProof presents when it assumes the<br/>connector role, as a JSON list: one value, or two during a rotation. Pass the ARN of the parameter your<br/>root creates, aws\_ssm\_parameter.<name>.arn, never the value. The module reads it with the AWS<br/>provider's credentials. Until you fill it, it holds the placeholder "unset", and the apply stops there. | `string` | n/a | yes |
-| <a name="input_registration_token_parameter_arn"></a> [registration\_token\_parameter\_arn](#input\_registration\_token\_parameter\_arn) | ARN of the SSM SecureString parameter that holds the registration token (lprt\_...) from LoopProof's<br/>onboarding. Pass the ARN of the parameter your root creates, aws\_ssm\_parameter.<name>.arn, never the<br/>value. The module reads it as an ephemeral value, so the token is in neither the plan nor the state, and<br/>uses it once: on the apply that creates the connector role, it reports the role's ARN and the Region to<br/>registration\_url. | `string` | n/a | yes |
+| <a name="input_external_ids"></a> [external\_ids](#input\_external\_ids) | The ExternalIds LoopProof presents when it assumes the connector role: one, or two during a rotation. For a<br/>root whose Terraform may not decrypt SSM parameters, in place of external\_ids\_parameter\_arn. Pass a sensitive<br/>variable of your root whose value the runner sets from its own secrets, as a TF\_VAR\_ environment variable.<br/>Never write the value in code or a tfvars file. Set registration\_token the same way. | `list(string)` | `null` | no |
+| <a name="input_external_ids_parameter_arn"></a> [external\_ids\_parameter\_arn](#input\_external\_ids\_parameter\_arn) | ARN of the SSM SecureString parameter that holds the ExternalIds LoopProof presents when it assumes the<br/>connector role, as a JSON list: one value, or two during a rotation. Pass the ARN of the parameter your<br/>root creates, aws\_ssm\_parameter.<name>.arn, never the value. The module reads it with the AWS<br/>provider's credentials. Until you fill it, it holds the placeholder "unset", and the apply stops there.<br/>Set this or external\_ids, not both, and the registration token's input of the same kind. | `string` | `null` | no |
+| <a name="input_registration_token"></a> [registration\_token](#input\_registration\_token) | The registration token (lprt\_...) from LoopProof's onboarding. For a root whose Terraform may not decrypt SSM<br/>parameters, in place of registration\_token\_parameter\_arn. Pass a sensitive, ephemeral variable of your root whose<br/>value the runner sets from its own secrets, as a TF\_VAR\_ environment variable, for the plan and again for the<br/>apply. Never write the value in code or a tfvars file. The token is in neither the plan nor the state, and the<br/>module uses it once, as it does the parameter's. Keep it set after that: a replaced connector role registers<br/>again with it. Set external\_ids the same way. | `string` | `null` | no |
+| <a name="input_registration_token_parameter_arn"></a> [registration\_token\_parameter\_arn](#input\_registration\_token\_parameter\_arn) | ARN of the SSM SecureString parameter that holds the registration token (lprt\_...) from LoopProof's<br/>onboarding. Pass the ARN of the parameter your root creates, aws\_ssm\_parameter.<name>.arn, never the<br/>value. The module reads it as an ephemeral value, so the token is in neither the plan nor the state, and<br/>uses it once: on the apply that creates the connector role, it reports the role's ARN and the Region to<br/>registration\_url. Set this or registration\_token, not both, and the ExternalIds' input of the same kind. | `string` | `null` | no |
 | <a name="input_registration_url"></a> [registration\_url](#input\_registration\_url) | LoopProof's connector registration endpoint, such as<br/>https://api.staging.loopproof.ai/connector/registrations. The module POSTs the connector<br/>role's ARN and the Region it is applied in there. It must use https://;<br/>http:// is accepted only for 127.0.0.1 and localhost, for tests. | `string` | n/a | yes |
 | <a name="input_severities"></a> [severities](#input\_severities) | Severities of the Security Hub findings to forward, as they appear in the OCSF severity field:<br/>Unknown, Informational, Low, Medium, High, Critical, Fatal or Other. GuardDuty's findings are<br/>forwarded at every severity, whatever this lists. | `list(string)` | <pre>[<br/>  "High",<br/>  "Critical",<br/>  "Fatal"<br/>]</pre> | no |
 | <a name="input_tenant_settings"></a> [tenant\_settings](#input\_tenant\_settings) | Your settings in LoopProof, as your security policy states them: sla\_target\_days, the days from a work item's<br/>start to its due date, by kind (threat\_response, vuln\_remediation) and severity (critical, which covers Fatal,<br/>high, medium, low); thresholds, by kind, the lowest severity that opens a work item ("High" or "Medium" for<br/>threat\_response, "High" for vuln\_remediation); quiet\_window\_days, how long after a work item closes a returning<br/>finding reopens it rather than open a new one; ticket\_budget\_per\_hour, how many tickets LoopProof files in any<br/>hour; and review\_due\_before\_days, how long before an accept rule's review\_by date it is due for review. A<br/>setting left out is LoopProof's default: SLA targets of 7, 14, 30 and 90 days for both kinds, both thresholds<br/>"High", a quiet window of 14 days, 20 tickets an hour, and review due 14 days before. Days are whole days, and<br/>no SLA target may be longer than a less severe one's. The module refuses a setting it doesn't know, such as a<br/>misspelled one, and publishes every setting as JSON in the SSM parameter /loopproof/<environment>/tenant-settings,<br/>where LoopProof reads it with the connector role within 15 minutes and records each change as a version. A<br/>change applies to work items that open after LoopProof reads it. See "Your settings in LoopProof" in the README. | `any` | `{}` | no |
