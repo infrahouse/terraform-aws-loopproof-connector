@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.7.0] - 2026-12-17
+
+### Documentation
+
+- The install without SSM, beside the install with it (IH-242)
+- Two sources for the credentials, their checks and their tests (IH-242)
+- Untaint a registration that can't reach LoopProof, after the proof ([#6](https://github.com/infrahouse/terraform-aws-loopproof-connector/issues/6))
+- The trust policy's change shows in Terraform's log too (IH-242)
+- The Terraform each way to install needs, in Requirements (IH-242)
+
+### Features
+
+- The ExternalIds and the registration token from variables too (IH-242)
+- Say where a token from a variable goes (IH-242)
+
+### Testing
+
+- Install, rotate and register again from TF_VAR_ variables (IH-242)
+- From 1.6.0, where an SSM tenant sees no change (IH-242)
+- No ExternalId that the AWS provider's log masks (IH-242)
+- The new helpers as classes (IH-242)
+
 ## [1.6.0] - 2026-12-16
 
 ### Documentation
